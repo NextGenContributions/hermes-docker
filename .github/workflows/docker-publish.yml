@@ -49,6 +49,11 @@ jobs:
       platforms: linux/amd64,linux/arm64
       # Pull requests build and smoke-test both architectures without publishing.
       push: ${{ github.event_name != 'pull_request' }}
+      # Provenance and SBOM turn the output into a manifest list, and the local
+      # docker exporter cannot load one. They only matter for published images,
+      # so they are off on pull requests, where nothing is pushed.
+      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
+      sbom: ${{ github.event_name != 'pull_request' }}
       test-command: |
         set -euo pipefail
         # Every tool the image is supposed to add must exist on every platform.
@@ -86,6 +91,11 @@ jobs:
       dockerfile: Dockerfile.nonroot
       platforms: linux/amd64,linux/arm64
       push: ${{ github.event_name != 'pull_request' }}
+      # Provenance and SBOM turn the output into a manifest list, and the local
+      # docker exporter cannot load one. They only matter for published images,
+      # so they are off on pull requests, where nothing is pushed.
+      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
+      sbom: ${{ github.event_name != 'pull_request' }}
       build-args: |
         BASE_IMAGE=ghcr.io/nextgencontributions/hermes-docker:latest
       tags: |
@@ -153,6 +163,11 @@ jobs:
       dockerfile: Dockerfile.nonroot-openshell
       platforms: linux/amd64,linux/arm64
       push: ${{ github.event_name != 'pull_request' }}
+      # Provenance and SBOM turn the output into a manifest list, and the local
+      # docker exporter cannot load one. They only matter for published images,
+      # so they are off on pull requests, where nothing is pushed.
+      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
+      sbom: ${{ github.event_name != 'pull_request' }}
       build-args: |
         BASE_IMAGE=ghcr.io/nextgencontributions/hermes-docker:nonroot
       tags: |
