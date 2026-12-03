@@ -24,7 +24,7 @@ docker pull ghcr.io/nextgencontributions/hermes-docker:latest
 ```
 
 The build logic lives in the shared reusable workflow
-[`docker-multiarch-template`](https://github.com/helloano420/docker-multiarch-template):
+[`docker-multiarch-template`](https://github.com/NextGenContributions/docker-multiarch-template):
 [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) in this
 repository only supplies the inputs (platforms, tag rules, smoke test). Each
 platform is built and smoke-tested on its own architecture, then the manifest is

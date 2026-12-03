@@ -6,9 +6,7 @@ name: docker-publish
 # The build logic lives in the shared reusable workflow, so tagging, caching,
 # SBOM/provenance and the platform assertions behave the same here as in every
 # other project that calls it:
-#   https://github.com/helloano420/docker-multiarch-template
-# It is a public repository, so the reference works from here; moving it into
-# this organisation later is a one-line change at each `uses:` below.
+#   https://github.com/NextGenContributions/docker-multiarch-template
 on:
   workflow_dispatch:
   pull_request:
@@ -42,7 +40,7 @@ jobs:
     # Pull requests go through `pr-verify` instead: the derived flavors are built
     # FROM a *published* tag, and nothing is published for a pull request.
     if: github.event_name != 'pull_request'
-    uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
       packages: write
@@ -80,7 +78,7 @@ jobs:
   publish-nonroot:
     needs: publish
     if: github.event_name != 'pull_request'
-    uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
       packages: write
@@ -150,7 +148,7 @@ jobs:
   publish-openshell:
     needs: publish-nonroot
     if: github.event_name != 'pull_request'
-    uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
       packages: write
