@@ -39,6 +39,9 @@ concurrency:
 
 jobs:
   publish:
+    # Pull requests go through `pr-verify` instead: the derived flavors are built
+    # FROM a *published* tag, and nothing is published for a pull request.
+    if: github.event_name != 'pull_request'
     uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
@@ -47,13 +50,8 @@ jobs:
       # Image name defaults to ghcr.io/<this repo>, i.e.
       # ghcr.io/nextgencontributions/hermes-docker once this lands on main.
       platforms: linux/amd64,linux/arm64
-      # Pull requests build and smoke-test both architectures without publishing.
-      push: ${{ github.event_name != 'pull_request' }}
-      # Provenance and SBOM turn the output into a manifest list, and the local
-      # docker exporter cannot load one. They only matter for published images,
-      # so they are off on pull requests, where nothing is pushed.
-      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
-      sbom: ${{ github.event_name != 'pull_request' }}
+      # Only pushes and tags reach this job, so they always publish.
+      push: true
       test-command: |
         set -euo pipefail
         # Every tool the image is supposed to add must exist on every platform.
@@ -81,6 +79,7 @@ jobs:
   # default branch) so both flavors stay addressable by the same version.
   publish-nonroot:
     needs: publish
+    if: github.event_name != 'pull_request'
     uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
@@ -90,12 +89,7 @@ jobs:
       # drift in tooling or Hermes version.
       dockerfile: Dockerfile.nonroot
       platforms: linux/amd64,linux/arm64
-      push: ${{ github.event_name != 'pull_request' }}
-      # Provenance and SBOM turn the output into a manifest list, and the local
-      # docker exporter cannot load one. They only matter for published images,
-      # so they are off on pull requests, where nothing is pushed.
-      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
-      sbom: ${{ github.event_name != 'pull_request' }}
+      push: true
       build-args: |
         BASE_IMAGE=ghcr.io/nextgencontributions/hermes-docker:latest
       tags: |
@@ -155,6 +149,7 @@ jobs:
   # default branch).
   publish-openshell:
     needs: publish-nonroot
+    if: github.event_name != 'pull_request'
     uses: helloano420/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
     permissions:
       contents: read
@@ -162,12 +157,7 @@ jobs:
     with:
       dockerfile: Dockerfile.nonroot-openshell
       platforms: linux/amd64,linux/arm64
-      push: ${{ github.event_name != 'pull_request' }}
-      # Provenance and SBOM turn the output into a manifest list, and the local
-      # docker exporter cannot load one. They only matter for published images,
-      # so they are off on pull requests, where nothing is pushed.
-      provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
-      sbom: ${{ github.event_name != 'pull_request' }}
+      push: true
       build-args: |
         BASE_IMAGE=ghcr.io/nextgencontributions/hermes-docker:nonroot
       tags: |
@@ -201,3 +191,87 @@ jobs:
           --config tests/cst/nonroot-openshell.yaml \
           --config "tests/cst/${EXPECTED_ARCH}.yaml"
         bash tests/test_integration.sh
+
+  # Pull requests: build the three flavors in dependency order on each native
+  # runner and run the same contract and integration tests the publish path runs.
+  #
+  # The reused build logic is not used here on purpose. Its second and third jobs
+  # take their base image as a published tag (`...:latest`, `...:nonroot`), and a
+  # pull request publishes nothing, so those jobs could only test the last image
+  # that reached main instead of this commit. Building the chain locally costs a
+  # second root build but proves the flavors really derive from this commit.
+  pr-verify:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lint shell and run the supervisor unit suite
+        # No Docker and no root: fixture s6-rc.d trees only.
+        run: |
+          shellcheck -x s6-supervisor.sh entrypoint.nonroot.sh \
+            entrypoint.nonroot-openshell.sh tests/*.sh
+          bash tests/test_supervisor.sh
+
+      - name: Install container-structure-test
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/container-structure-test \
+            "https://storage.googleapis.com/container-structure-test/latest/container-structure-test-linux-${{ matrix.arch }}"
+          sudo chmod +x /usr/local/bin/container-structure-test
+
+      - name: Build the root flavor
+        run: |
+          docker build --platform ${{ matrix.platform }} \
+            --cache-from type=gha,scope=pr-${{ matrix.arch }} \
+            --cache-to type=gha,mode=max,scope=pr-${{ matrix.arch }} \
+            -t hermes-docker:root .
+
+      - name: Root flavor smoke test
+        run: |
+          set -euo pipefail
+          for tool in uv uvx gh rclone vim leafwiki blogwatcher-cli pdftotext soffice; do
+            docker run --rm --entrypoint bash hermes-docker:root -c "command -v $tool" >/dev/null \
+              || { echo "::error::$tool missing from the root image on ${{ matrix.arch }}"; exit 1; }
+          done
+          case "${{ matrix.arch }}" in
+            amd64) uv_suffix=x64 ;;
+            arm64) uv_suffix=arm64 ;;
+          esac
+          docker run --rm --entrypoint bash hermes-docker:root -c 'readlink -f /usr/local/bin/uv' \
+            | grep -q -- "-linux-${uv_suffix}/uv$" \
+            || { echo "::error::uv symlink does not point at the ${uv_suffix} toolchain"; exit 1; }
+
+      - name: Build the non-root and credentialed-sandbox flavors
+        run: |
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg BASE_IMAGE=hermes-docker:root \
+            -f Dockerfile.nonroot -t hermes-docker:nonroot .
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg BASE_IMAGE=hermes-docker:nonroot \
+            -f Dockerfile.nonroot-openshell -t hermes-docker:openshell .
+
+      - name: Image contract and integration tests
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          container-structure-test test --image hermes-docker:nonroot \
+            --config tests/cst/nonroot.yaml \
+            --config "tests/cst/${EXPECTED_ARCH}.yaml"
+          container-structure-test test --image hermes-docker:openshell \
+            --config tests/cst/nonroot.yaml \
+            --config tests/cst/nonroot-openshell.yaml \
+            --config "tests/cst/${EXPECTED_ARCH}.yaml"
+          IMAGE=hermes-docker:nonroot bash tests/test_integration.sh
+          IMAGE=hermes-docker:openshell bash tests/test_integration.sh
