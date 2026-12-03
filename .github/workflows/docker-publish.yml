@@ -230,16 +230,14 @@ jobs:
             "https://storage.googleapis.com/container-structure-test/latest/container-structure-test-linux-${{ matrix.arch }}"
           sudo chmod +x /usr/local/bin/container-structure-test
 
-      - name: Build the root flavor
+      - name: Build and test the root flavor
         run: |
+          set -euo pipefail
           docker build --platform ${{ matrix.platform }} \
             --cache-from type=gha,scope=pr-${{ matrix.arch }} \
             --cache-to type=gha,mode=max,scope=pr-${{ matrix.arch }} \
             -t hermes-docker:root .
-
-      - name: Root flavor smoke test
-        run: |
-          set -euo pipefail
+          # Every tool the root flavor adds must resolve on this architecture.
           for tool in uv uvx gh rclone vim leafwiki blogwatcher-cli pdftotext soffice; do
             docker run --rm --entrypoint bash hermes-docker:root -c "command -v $tool" >/dev/null \
               || { echo "::error::$tool missing from the root image on ${{ matrix.arch }}"; exit 1; }
@@ -256,26 +254,32 @@ jobs:
             *) echo "::error::uv symlink points at '$uv_link', expected the ${uv_suffix} toolchain"; exit 1 ;;
           esac
 
-      - name: Build the non-root and credentialed-sandbox flavors
-        run: |
-          docker build --platform ${{ matrix.platform }} \
-            --build-arg BASE_IMAGE=hermes-docker:root \
-            -f Dockerfile.nonroot -t hermes-docker:nonroot .
-          docker build --platform ${{ matrix.platform }} \
-            --build-arg BASE_IMAGE=hermes-docker:nonroot \
-            -f Dockerfile.nonroot-openshell -t hermes-docker:openshell .
-
-      - name: Image contract and integration tests
+      # Each flavor is built and verified before the next one is built, so a
+      # failure is attributable to the layer that introduced it instead of
+      # showing up as "one of the three images is broken".
+      - name: Build and test the non-root flavor
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg BASE_IMAGE=hermes-docker:root \
+            -f Dockerfile.nonroot -t hermes-docker:nonroot .
           container-structure-test test --image hermes-docker:nonroot \
             --config tests/cst/nonroot.yaml \
             --config "tests/cst/${EXPECTED_ARCH}.yaml"
+          IMAGE=hermes-docker:nonroot bash tests/test_integration.sh
+
+      - name: Build and test the credentialed-sandbox flavor
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg BASE_IMAGE=hermes-docker:nonroot \
+            -f Dockerfile.nonroot-openshell -t hermes-docker:openshell .
           container-structure-test test --image hermes-docker:openshell \
             --config tests/cst/nonroot.yaml \
             --config tests/cst/nonroot-openshell.yaml \
             --config "tests/cst/${EXPECTED_ARCH}.yaml"
-          IMAGE=hermes-docker:nonroot bash tests/test_integration.sh
           IMAGE=hermes-docker:openshell bash tests/test_integration.sh
