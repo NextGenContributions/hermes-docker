@@ -248,9 +248,13 @@ jobs:
             amd64) uv_suffix=x64 ;;
             arm64) uv_suffix=arm64 ;;
           esac
-          docker run --rm --entrypoint bash hermes-docker:root -c 'readlink -f /usr/local/bin/uv' \
-            | grep -q -- "-linux-${uv_suffix}/uv$" \
-            || { echo "::error::uv symlink does not point at the ${uv_suffix} toolchain"; exit 1; }
+          # Compare in the shell rather than through `grep -q`: grep closes the
+          # pipe on first match and, under pipefail, that SIGPIPEs the producer.
+          uv_link="$(docker run --rm --entrypoint bash hermes-docker:root -c 'readlink -f /usr/local/bin/uv')"
+          case "$uv_link" in
+            *"-linux-${uv_suffix}/uv") ;;
+            *) echo "::error::uv symlink points at '$uv_link', expected the ${uv_suffix} toolchain"; exit 1 ;;
+          esac
 
       - name: Build the non-root and credentialed-sandbox flavors
         run: |
