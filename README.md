@@ -52,23 +52,59 @@ It derives from the root image (same tools, same Hermes version) and changes
 only what root was needed for:
 
 - `USER hermes` (uid/gid `10000`) from the first instruction at runtime.
-- Every writable path (`/opt/data`, XDG cache/config/state/runtime, `/run/s6`)
+- Every writable path (`/opt/data`, XDG cache/config/state/runtime)
   is created and owned at **build** time instead of at boot.
-- [`entrypoint.nonroot.sh`](entrypoint.nonroot.sh) replaces the s6-overlay
-  dispatch: no `/init`, no chown, no privilege drop. It still runs the base
-  image's stage2 bootstrap (config seeding, bundled skills sync), exports
-  `AGENT_BROWSER_EXECUTABLE_PATH` itself, and starts the optional background
-  services (`persistent-sync`, `leafwiki` + its resync ticker) directly when
-  their env vars are set.
-- Hand-off goes to the base image's `main-wrapper.sh`, which already knows not
-  to `setuidgid` when the process is not root.
+- [`entrypoint.nonroot.sh`](entrypoint.nonroot.sh) runs the base image's stage2
+  bootstrap (config seeding, bundled skills sync), exports
+  `AGENT_BROWSER_EXECUTABLE_PATH`, and execs [`s6-supervisor.sh`](s6-supervisor.sh)
+  (`/usr/local/bin/s6-supervisor`) with `/opt/hermes/docker/main-wrapper.sh "$@"`
+  as the foreground workload (`MAIN_CMD`).
+- Build-time shims replace `/command/with-contenv` (`exec "$@"`) and
+  `s6-setuidgid` (no-op when target UID matches current UID, error otherwise),
+  so existing `s6-rc.d` service scripts run unmodified as non-root.
+
+### Non-root supervisor (`s6-supervisor`)
+
+Instead of s6-overlay `/init`, `s6-supervisor` reads the `s6-rc.d` tree directly:
+
+- **What it reads**: expands the bundles in `S6_SUPERVISOR_BUNDLES` (`user user2` by
+  default) in dependency order, runs `oneshot` services synchronously, then starts
+  `longrun` services in their own process groups and restarts them with exponential
+  backoff (honouring `finish` scripts and s6's exit-code `125` permanent-stop rule).
+- **What it skips**: skips services listed in `S6_SUPERVISOR_SKIP` (default:
+  `main-hermes`, which is a `sleep infinity` placeholder in s6-overlay). If the
+  container command is `dashboard`, `entrypoint.nonroot.sh` also adds `dashboard`
+  to `S6_SUPERVISOR_SKIP` so two copies do not collide on port `9119`.
+- **No init required**: `s6-supervisor` needs no privileges, writes nothing under
+  `/run/s6`, does not chown or `setuid`, and makes no PID-1 assumptions — it works
+  when the runtime owns PID 1 (`docker --init`, tini, a sandbox's own init) and when
+  it is PID 1 itself. That is the difference from s6-overlay, whose `/init` must be
+  PID 1 and root.
+- **Shutdown behaviour**: when `MAIN_CMD` exits or `SIGTERM`/`SIGINT` arrives,
+  `s6-supervisor` forwards the signal to `MAIN_CMD` if still running, stops all
+  active services in reverse dependency order (`SIGTERM`, grace period, `SIGKILL`
+  fallback, then `finish` / `down`), and exits with `MAIN_CMD`'s exit code (or
+  `143`/`130` on signal).
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `S6_RC_DIR` | `/etc/s6-overlay/s6-rc.d` | Root of the `s6-rc.d` definition tree |
+| `S6_SUPERVISOR_BUNDLES` | `user user2` | Ordered space/comma-separated bundles to start |
+| `S6_SUPERVISOR_SKIP` | `main-hermes` | Space/comma-separated service names to skip |
+| `S6_SUPERVISOR_STOP_GRACE` | `5` | Seconds after `SIGTERM` before `SIGKILL` (unless `timeout-kill` is set) |
+| `S6_SUPERVISOR_FINISH_TIMEOUT` | `5` | Seconds for `finish` scripts when `timeout-finish` is absent (`0` = none) |
+| `S6_SUPERVISOR_RESTART_DELAY` | `1` | Initial restart delay in seconds |
+| `S6_SUPERVISOR_RESTART_MAX_DELAY` | `30` | Maximum exponential backoff delay in seconds |
+| `S6_SUPERVISOR_MAX_CRASHES` | `5` | Consecutive rapid crashes before stopping restarts |
+| `S6_SUPERVISOR_CRASH_WINDOW` | `60` | Uptime in seconds after which the crash counter resets |
+| `S6_SUPERVISOR_LOG_PREFIX` | `[supervisor]` | Prefix for lifecycle logs (written to `stderr`) |
 
 Behaviour differences to be aware of:
 
-- No s6 supervision tree, so the gateway/dashboard are **not** restarted for
-  you — run one process per container (or let the sandbox runtime own it).
 - `docker run --user <arbitrary uid>` is still rejected by the base wrapper; the
-  baked `hermes` UID is the supported identity.
+  baked `hermes` UID (`10000`) is the supported identity.
+- `MAIN_CMD` itself is not restarted on exit; its exit code becomes the container's
+  exit code.
 - The dashboard refuses non-loopback binds without an auth provider, so expose
   it deliberately (loopback plus your own proxy, or set an auth provider).
 
