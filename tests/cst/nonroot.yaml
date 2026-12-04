@@ -1,0 +1,51 @@
+schemaVersion: "2.0.0"
+
+metadataTest:
+  user: "hermes"
+  workdir: "/opt/hermes/work"
+  entrypoint:
+    - "/usr/local/bin/entrypoint.nonroot.sh"
+  envVars:
+    - key: "HERMES_NONROOT"
+      value: "1"
+    - key: "HERMES_HOME"
+      value: "/opt/data"
+
+fileExistenceTests:
+  - name: "s6-supervisor binary exists"
+    path: "/usr/local/bin/s6-supervisor"
+    shouldExist: true
+    isExecutableBy: "any"
+  - name: "with-contenv shim exists"
+    path: "/command/with-contenv"
+    shouldExist: true
+    isExecutableBy: "any"
+  - name: "s6-setuidgid shim exists"
+    path: "/usr/local/lib/hermes-supervisor/shims/s6-setuidgid"
+    shouldExist: true
+    isExecutableBy: "any"
+  - name: "s6-setuidgid symlink exists"
+    path: "/usr/local/bin/s6-setuidgid"
+    shouldExist: true
+  - name: "s6-rc.d user bundle exists"
+    path: "/etc/s6-overlay/s6-rc.d/user/contents.d"
+    shouldExist: true
+
+commandTests:
+  - name: "runs as uid 10000"
+    command: "id"
+    args: ["-u"]
+    expectedOutput: ["^10000"]
+  - name: "hermes is on PATH"
+    command: "sh"
+    args: ["-c", "command -v hermes"]
+    expectedOutput: ["hermes"]
+  - name: "hermes --version succeeds"
+    command: "hermes"
+    args: ["--version"]
+  - name: "s6-setuidgid shim allows hermes"
+    command: "/usr/local/bin/s6-setuidgid"
+    args: ["hermes", "true"]
+  - name: "with-contenv shim executes commands"
+    command: "/command/with-contenv"
+    args: ["true"]
