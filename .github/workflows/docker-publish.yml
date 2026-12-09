@@ -13,6 +13,7 @@ on:
       - 'systemd/**'
       - 'tests/**'
       - 'docker-compose.yml'
+      - 'docker-compose.systemd.yml'
       - '.github/workflows/docker-publish.yml'
   push:
     branches: [main]
@@ -23,6 +24,7 @@ on:
       - 'systemd/**'
       - 'tests/**'
       - 'docker-compose.yml'
+      - 'docker-compose.systemd.yml'
       - '.github/workflows/docker-publish.yml'
 
 concurrency:
@@ -56,6 +58,7 @@ jobs:
         # it requires provider credentials and several minutes of downloads; smoke.sh
         # still proves systemd, user@1000, the env bridge, and clean shutdown work.
         IMAGE="$IMAGE" bash tests/smoke.sh
+        IMAGE="$IMAGE" bash tests/smoke-supervised.sh
 
   pr-verify:
     if: github.event_name == 'pull_request'
@@ -75,7 +78,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Lint shell scripts
-        run: shellcheck -x scripts/*.sh systemd/10-hermes-container-env tests/smoke.sh
+        run: shellcheck -x scripts/*.sh systemd/10-hermes-container-env tests/*.sh
 
       - name: Build image
         run: |
@@ -103,3 +106,9 @@ jobs:
         # The full Hermes install is skipped in CI (HERMES_SKIP_BOOTSTRAP=1) because
         # it requires provider credentials and several minutes of downloads.
         run: IMAGE=hermes-docker:thin bash tests/smoke.sh
+
+      - name: Run supervised smoke test
+        # The full bootstrap+gateway path is skipped in CI because the install
+        # downloads several minutes of toolchains; smoke-supervised.sh verifies
+        # compose config, env bridge, and unprivileged leafwiki under --init.
+        run: IMAGE=hermes-docker:thin bash tests/smoke-supervised.sh

@@ -1,10 +1,12 @@
 # hermes-docker
 
-A thin Amazon Linux 2023 Docker image that runs `systemd` as PID 1 and installs [Hermes Agent](https://hermes-agent.nousresearch.com/docs/getting-started/installation) on first start into a persistent `/home/hermes` volume, using the official source installer instead of baking Hermes code into the image.
+A thin Amazon Linux 2023 Docker image that installs [Hermes Agent](https://hermes-agent.nousresearch.com/docs/getting-started/installation) on first start into a persistent `/home/hermes` volume, using the official source installer instead of baking Hermes code into the image.
+
+By default (`docker-compose.yml`), it runs in **supervised mode**: one unprivileged UID `1000` container per workload (`bootstrap`, `gateway`, `dashboard`, `leafwiki`, `resync`) with no `systemd` and no `privileged: true`. A single-container `systemd` PID 1 setup is kept as a documented alternative in `docker-compose.systemd.yml`.
 
 ## Quick start
 
-Copy the example environment file, add your LLM provider key (and a dashboard auth token if you want the deprecated standalone dashboard), and start the container:
+Copy the example environment file, add your LLM provider key (and a dashboard auth token if you want the deprecated standalone dashboard), and start the stack:
 
 ```bash
 cp .env.example .env
@@ -13,11 +15,19 @@ chmod 600 .env
 docker compose up -d
 ```
 
-On a fresh volume, the first boot takes roughly 4 minutes while the official installer downloads pinned Python 3.14, Node, pnpm, ripgrep, ffmpeg, and default plugins into `/home/hermes`. Watch the progress with:
+On a fresh volume, the one-shot `bootstrap` container takes roughly 4 minutes while the official installer downloads pinned Python 3.14, Node, pnpm, ripgrep, ffmpeg, and default plugins into `/home/hermes`. Once `bootstrap` exits `0`, Compose starts the four long-running containers (`gateway`, `dashboard`, `leafwiki`, `resync`). Watch progress and individual service logs with:
 
 ```bash
-docker exec hermes-agent journalctl -u hermes-bootstrap -f
+docker compose logs -f bootstrap
+docker compose logs -f gateway
+docker compose logs -f dashboard
+docker compose logs -f leafwiki
+docker compose logs -f resync
 ```
+
+`docker compose down` stops and removes the containers while keeping the `hermes-home` volume intact. `docker compose down -v` deletes `hermes-home` and permanently destroys all Hermes code, config, keys, memories, and sessions.
+
+> **Do not scale `gateway` beyond 1 replica.** All services share the single `hermes-home` volume; running multiple `gateway` containers against the same state directory will conflict.
 
 When `Bootstrap complete` appears, check the services and open the endpoints bound to `127.0.0.1`:
 
@@ -30,7 +40,31 @@ When `Bootstrap complete` appears, check the services and open the endpoints bou
 
 ## How it works
 
-The container image (1.82 GB built) contains Amazon Linux 2023 minimal, `systemd`, and CLI tools—no Hermes Agent code, no `uv` virtual environments, and no `rclone` sync scripts. Everything Hermes installs lives inside a Docker named volume (persistent storage managed by Docker) mounted at `/home/hermes`.
+The container image (1.82 GB built) contains Amazon Linux 2023 minimal, `systemd`, and CLI tools—no Hermes Agent code, no `uv` virtual environments, and no `rclone` sync scripts. Everything Hermes installs lives inside a Docker named volume (`hermes-home`) mounted at `/home/hermes`.
+
+### Which mode do I want?
+
+| Mode | Compose file | Shape | Supervision & restarts | Privileges |
+| --- | --- | --- | --- | --- |
+| **Supervised (default)** | `docker-compose.yml` | 1 one-shot (`bootstrap`) + 4 workload containers (`gateway`, `dashboard`, `leafwiki`, `resync`) | Nothing inside the image restarts a dead process; the container exits and Docker Compose (`restart: unless-stopped`) or an external supervisor (e.g. OpenShell) restarts it. | Unprivileged (UID `1000`, `init: true`, no `privileged: true`) |
+| **Systemd PID 1 (alternative)** | `docker-compose.systemd.yml` | Single container (`hermes-agent`) | `systemd --user` with linger (`Restart=` in unit files), inspected via `journalctl --user -u ...`. | Requires `privileged: true` and `cgroup: private` |
+
+Both compose files use `name: hermes-agent`, so switching between them reuses the same `hermes-home` volume.
+
+### Supervised mode (default)
+
+In supervised mode, `scripts/container-entrypoint.sh` dispatches each container's subcommand directly without `systemd`, `systemctl`, or `loginctl`. If invoked as `root`, it ensures `/home/hermes` ownership (`1000:1000`), writes the container env bridge, and drops to `hermes` (`1000:1000`) via `setpriv` before `exec`. Each long-running service sets `init: true` so `SIGTERM` is forwarded cleanly to the `exec`'d process.
+
+**Supervisor semantics:** Nothing inside the container restarts a crashed or exited process—when a workload exits, its container exits and Compose (`restart: unless-stopped`) or OpenShell brings it back. By contrast, `docker-compose.systemd.yml` delegates process restarts to `systemd --user` unit `Restart=` policies inside a single container, and the `legacy` branch used `s6-overlay` / `s6-supervisor.sh`. Healthchecks are omitted in `docker-compose.yml` because there is no `systemd` to query and optional workloads such as `dashboard` may stay stopped when unconfigured.
+
+### Systemd mode (`docker-compose.systemd.yml`)
+
+Start the alternative single-container systemd setup with:
+
+```bash
+docker compose -f docker-compose.systemd.yml up -d
+docker exec hermes-agent journalctl -u hermes-bootstrap -f
+```
 
 | Step | Component | What happens |
 | --- | --- | --- |
@@ -171,12 +205,12 @@ Hermes updates and base-image updates are independent:
 
 | What you want to update | Command | What changes |
 | --- | --- | --- |
-| Hermes Agent, Python/Node tools, skills | `docker exec -u hermes -it hermes-agent /home/hermes/.local/bin/hermes update` | Updates `/home/hermes/.hermes/hermes-agent` and toolchains inside the volume |
+| Hermes Agent, Python/Node tools, skills | `docker compose exec -u hermes -it gateway /home/hermes/.local/bin/hermes update` (or `docker exec -u hermes -it hermes-agent /home/hermes/.local/bin/hermes update` in systemd mode) | Updates `/home/hermes/.hermes/hermes-agent` and toolchains inside the volume |
 | OS packages, `systemd`, `gh`, `soffice`, `leafwiki` | `docker compose pull && docker compose up -d` (or `docker compose up -d --build`) | Replaces the container image while keeping `/home/hermes` intact |
 
 ## Security notes
 
-Running `systemd` as PID 1 in Docker requires a privileged container (`privileged: true` in `docker-compose.yml`). A privileged container's `root` has full capabilities on the host kernel, so treat the container boundary as an isolation convenience rather than a security sandbox. Published ports bind to `127.0.0.1` by default; if you expose the Webapp or API remotely, run on a dedicated host and terminate TLS over a VPN or tunnel rather than setting `*_BIND=0.0.0.0` on a public interface. See the [Hermes Docker guide](https://hermes-agent.nousresearch.com/docs/user-guide/docker) for upstream deployment notes.
+The default supervised setup (`docker-compose.yml`) runs without `privileged: true`: each workload drops to UID `1000` (`hermes`) before `exec`. The alternative `systemd` PID 1 setup (`docker-compose.systemd.yml`) still requires `privileged: true` because `systemd` in AL2023 needs full container privileges under Docker; a privileged container's `root` has full capabilities on the host kernel, so treat that mode's container boundary as an isolation convenience rather than a security sandbox. Published ports bind to `127.0.0.1` by default; if you expose the Webapp or API remotely, run on a dedicated host and terminate TLS over a VPN or tunnel rather than setting `*_BIND=0.0.0.0` on a public interface. See the [Hermes Docker guide](https://hermes-agent.nousresearch.com/docs/user-guide/docker) for upstream deployment notes.
 
 ## What changed from `legacy`
 
@@ -208,8 +242,8 @@ The previous multi-flavor, `rclone`-synced setup is preserved on branch `legacy`
 
 | Problem | Likely cause | What to do |
 | --- | --- | --- |
-| Container restarts or bootstrap fails on first boot | Transient network failure fetching `install.sh`, Python, or plugins | Check `docker exec hermes-agent journalctl -u hermes-bootstrap -n 100 --no-pager`; bootstrap only writes `.bootstrap-done` on success, so restarting retries cleanly. |
-| `hermes-dashboard.service` is `inactive (dead)` | Expected when no auth provider is configured for `0.0.0.0` | Set `HERMES_DASHBOARD_SESSION_TOKEN` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`, then `docker compose up -d`. |
-| `systemctl --user` prints `Failed to connect to bus` | Missing `XDG_RUNTIME_DIR` in `docker exec` | Run `docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent systemctl --user ...`. |
+| `bootstrap` fails or `gateway` refuses to start on first boot | Transient network failure fetching `install.sh`, Python, or plugins | Check `docker compose logs -f bootstrap` (or `docker exec hermes-agent journalctl -u hermes-bootstrap -n 100 --no-pager` in systemd mode); `bootstrap` only writes `.bootstrap-done` on success, so `docker compose up -d` retries cleanly. |
+| `dashboard` restarts or `hermes-dashboard.service` is `inactive (dead)` | Expected when no auth provider is configured for `0.0.0.0` | Set `HERMES_DASHBOARD_SESSION_TOKEN` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`, then `docker compose up -d`. |
+| `systemctl --user` prints `Failed to connect to bus` | Using `systemctl` in supervised mode, or missing `XDG_RUNTIME_DIR` in systemd mode | In supervised mode there is no `systemd`—use `docker compose logs` / `docker compose restart <service>`. In `docker-compose.systemd.yml` mode, run `docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent systemctl --user ...`. |
 | `Bind for 127.0.0.1:9119 failed: port is already allocated` | Another service on the host is using `9119`, `9120`, `8642`, or `9000` | Override `HERMES_DASHBOARD_HOST_PORT`, `HERMES_WEBAPP_HOST_PORT`, `API_SERVER_HOST_PORT`, or `LEAFWIKI_HOST_PORT` in `.env`. |
 | Accidentally ran `docker compose down -v` | `-v` deletes the `hermes-home` named volume | Restore from your `tar` backup (see "The volume"); otherwise `docker compose up -d` performs a fresh install. |
