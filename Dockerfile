@@ -72,10 +72,13 @@ RUN tmpdir="$(mktemp -d)" && \
     rm -rf "$tmpdir"
 
 # Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
-# The tarball is pinned by SHA-256: the public mirror pool has served mirrors with
-# invalid TLS certificates (measured: curl exit 60 on one runner while the other
-# arch succeeded), so a download that fails verification must fail the build
-# instead of being trusted. Retries cover a mirror that is merely flaky.
+# The tarball is pinned by SHA-256 and the build fails if verification fails.
+# Reason: the TDF *mirror pool* is unreliable from CI. Measured on the amd64
+# runner, every attempt against the mirrorbrain redirector ended in
+# `curl: (60) ... unable to get local issuer certificate` while the arm64
+# runner succeeded, so retries alone cannot fix it — the redirect picked a
+# mirror with a broken certificate chain. Try direct mirrors in turn and keep
+# the first download whose checksum matches.
 RUN case "$TARGETARCH" in \
         amd64) lo_dir="x86_64"; lo_arch="x86-64"; \
                lo_sha256="432c9da50c588cbf69c9f18d20f7e86497cb2f54e478ee3dbfbd0cb74dfd8993" ;; \
@@ -84,10 +87,22 @@ RUN case "$TARGETARCH" in \
         *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac && \
     tmpdir="$(mktemp -d)" && \
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
-        "https://download.documentfoundation.org/libreoffice/stable/${LIBREOFFICE_VERSION}/rpm/${lo_dir}/LibreOffice_${LIBREOFFICE_VERSION}_Linux_${lo_arch}_rpm.tar.gz" \
-        -o "${tmpdir}/lo.tar.gz" && \
-    echo "${lo_sha256}  ${tmpdir}/lo.tar.gz" | sha256sum -c - && \
+    lo_path="stable/${LIBREOFFICE_VERSION}/rpm/${lo_dir}/LibreOffice_${LIBREOFFICE_VERSION}_Linux_${lo_arch}_rpm.tar.gz" && \
+    got=0 && \
+    for base in \
+        "https://mirror.download.org/tdf/libreoffice" \
+        "https://mirrors.dotsrc.org/tdf/libreoffice" \
+        "https://ftp.osuosl.org/pub/tdf/libreoffice" \
+        "https://ftp.fau.de/tdf/libreoffice" \
+        "https://download.documentfoundation.org/libreoffice" ; do \
+        if curl -fsSL --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 \
+                "${base}/${lo_path}" -o "${tmpdir}/lo.tar.gz" && \
+           echo "${lo_sha256}  ${tmpdir}/lo.tar.gz" | sha256sum -c - >/dev/null 2>&1 ; then \
+            echo "LibreOffice bundle: ${base}"; got=1; break ; \
+        fi ; \
+        echo "LibreOffice bundle: ${base} unavailable, trying the next mirror" ; \
+    done && \
+    [ "$got" = 1 ] && \
     tar -xzf "${tmpdir}/lo.tar.gz" -C "$tmpdir" && \
     rpm -Uvh --nodeps "${tmpdir}"/LibreOffice_*_Linux_*_rpm/RPMS/*.rpm && \
     ln -sf /opt/libreoffice26.8/program/soffice /usr/local/bin/soffice && \
