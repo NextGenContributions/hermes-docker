@@ -1,235 +1,250 @@
 # hermes-docker
 
-This compose setup builds a custom `hermes-agent` image from the local `Dockerfile` rather than using a published image directly.
+A thin Amazon Linux 2023 Docker image that installs [Hermes Agent](https://hermes-agent.nousresearch.com/docs/getting-started/installation) on first start into a persistent `/home/hermes` volume, using the official source installer instead of baking Hermes code into the image.
 
-## Why this custom image exists
+By default (`docker-compose.yml`), it runs in **supervised mode**: one unprivileged UID `1000` container per workload (`bootstrap`, `gateway`, `dashboard`, `leafwiki`, `resync`) with no `systemd` and no `privileged: true`. A single-container `systemd` PID 1 setup is kept as a documented alternative in `docker-compose.systemd.yml`.
 
-The local Dockerfile is used to install additional dependencies and package extensions required by your Hermes deployment.
+## Quick start
 
-This custom image:
-
-- builds from the upstream `nousresearch/hermes-agent` base image
-- installs browser, PowerPoint, and document-processing libraries
-
-Use this custom image when your Hermes setup requires the extra packages and runtime configuration that are not included in the upstream base image.
-
-## Published image (multi-arch)
-
-Every push to `main` builds the image for **`linux/amd64` and `linux/arm64`** on
-native GitHub runners and publishes a single multi-arch manifest list to GitHub
-Packages:
+Copy the example environment file, add your LLM provider key (and a dashboard auth token if you want the deprecated standalone dashboard), and start the stack:
 
 ```bash
-docker pull ghcr.io/nextgencontributions/hermes-docker:latest
+cp .env.example .env
+chmod 600 .env
+# Edit .env and set at least one LLM provider key (e.g. OPENAI_API_KEY)
+docker compose up -d
 ```
 
-The build logic lives in the shared reusable workflow
-[`docker-multiarch-template`](https://github.com/NextGenContributions/docker-multiarch-template):
-[`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) in this
-repository only supplies the inputs (platforms, tag rules, smoke test). Each
-platform is built and smoke-tested on its own architecture, then the manifest is
-assembled from the per-platform digests, so nothing is emulated and a broken
-architecture cannot take down the other.
-
-Build steps must therefore be architecture-agnostic: use BuildKit's
-`$TARGETARCH` instead of hardcoding a suffix (as the `uv` symlink setup does),
-and pin base images that publish both architectures.
-
-## Non-root flavor (`Dockerfile.nonroot`)
-
-The default image starts as **root** so s6-overlay can chown the data volume,
-remap UIDs and then drop to `hermes`. Sandbox runtimes that hand the workload an
-unprivileged UID (OpenShell, `docker run --user`, Fly Machines) cannot perform
-that bootstrap, so this repository also publishes a non-root flavor built from
-[`Dockerfile.nonroot`](Dockerfile.nonroot):
+On a fresh volume, the one-shot `bootstrap` container takes roughly 4 minutes while the official installer downloads pinned Python 3.14, Node, pnpm, ripgrep, ffmpeg, and default plugins into `/home/hermes`. Once `bootstrap` exits `0`, Compose starts the four long-running containers (`gateway`, `dashboard`, `leafwiki`, `resync`). Watch progress and individual service logs with:
 
 ```bash
-docker pull ghcr.io/nextgencontributions/hermes-docker:nonroot          # alias for the default branch
-docker pull ghcr.io/nextgencontributions/hermes-docker:sha-abc1234-nonroot
+docker compose logs -f bootstrap
+docker compose logs -f gateway
+docker compose logs -f dashboard
+docker compose logs -f leafwiki
+docker compose logs -f resync
 ```
 
-It derives from the root image (same tools, same Hermes version) and changes
-only what root was needed for:
+`docker compose down` stops and removes the containers while keeping the `hermes-home` volume intact. `docker compose down -v` deletes `hermes-home` and permanently destroys all Hermes code, config, keys, memories, and sessions.
 
-- `USER hermes` (uid/gid `10000`) from the first instruction at runtime.
-- Every writable path (`/opt/data`, XDG cache/config/state/runtime)
-  is created and owned at **build** time instead of at boot.
-- [`entrypoint.nonroot.sh`](entrypoint.nonroot.sh) runs the base image's stage2
-  bootstrap (config seeding, bundled skills sync), exports
-  `AGENT_BROWSER_EXECUTABLE_PATH`, and execs [`s6-supervisor.sh`](s6-supervisor.sh)
-  (`/usr/local/bin/s6-supervisor`) with `/opt/hermes/docker/main-wrapper.sh "$@"`
-  as the foreground workload (`MAIN_CMD`).
-- Build-time shims replace `/command/with-contenv` (`exec "$@"`) and
-  `s6-setuidgid` (no-op when target UID matches current UID, error otherwise),
-  so existing `s6-rc.d` service scripts run unmodified as non-root.
+> **Do not scale `gateway` beyond 1 replica.** All services share the single `hermes-home` volume; running multiple `gateway` containers against the same state directory will conflict.
 
-### Non-root supervisor (`s6-supervisor`)
+When `Bootstrap complete` appears, check the services and open the endpoints bound to `127.0.0.1`:
 
-Instead of s6-overlay `/init`, `s6-supervisor` reads the `s6-rc.d` tree directly:
+| Endpoint | URL | Auth required | Notes |
+| --- | --- | --- | --- |
+| Gateway Webapp | `http://127.0.0.1:9120` | Yes (non-loopback) | Replacement for the standalone dashboard |
+| Standalone Dashboard | `http://127.0.0.1:9119` | Yes (see `.env.example`) | Deprecated; stays inactive without auth |
+| OpenAI-compatible API | `http://127.0.0.1:8642` | `API_SERVER_KEY` | Disabled unless `API_SERVER_ENABLED=1` |
+| Leafwiki | `http://127.0.0.1:9000` | `LEAFWIKI_ADMIN_PASSWORD` | Enabled by default (`/home/hermes/.hermes/leafwiki`); set `LEAFWIKI_DATA_DIR=` to disable |
 
-- **What it reads**: expands the bundles in `S6_SUPERVISOR_BUNDLES` (`user user2` by
-  default) in dependency order, runs `oneshot` services synchronously, then starts
-  `longrun` services in their own process groups and restarts them with exponential
-  backoff (honouring `finish` scripts and s6's exit-code `125` permanent-stop rule).
-- **What it skips**: skips services listed in `S6_SUPERVISOR_SKIP` (default:
-  `main-hermes`, which is a `sleep infinity` placeholder in s6-overlay). If the
-  container command is `dashboard`, `entrypoint.nonroot.sh` also adds `dashboard`
-  to `S6_SUPERVISOR_SKIP` so two copies do not collide on port `9119`.
-- **No init required**: `s6-supervisor` needs no privileges, writes nothing under
-  `/run/s6`, does not chown or `setuid`, and makes no PID-1 assumptions — it works
-  when the runtime owns PID 1 (`docker --init`, tini, a sandbox's own init) and when
-  it is PID 1 itself. That is the difference from s6-overlay, whose `/init` must be
-  PID 1 and root.
-- **Shutdown behaviour**: when `MAIN_CMD` exits or `SIGTERM`/`SIGINT` arrives,
-  `s6-supervisor` forwards the signal to `MAIN_CMD` if still running, stops all
-  active services in reverse dependency order (`SIGTERM`, grace period, `SIGKILL`
-  fallback, then `finish` / `down`), and exits with `MAIN_CMD`'s exit code (or
-  `143`/`130` on signal).
+## How it works
+
+The container image (1.82 GB built) contains Amazon Linux 2023 minimal, `systemd`, and CLI tools—no Hermes Agent code, no `uv` virtual environments, and no `rclone` sync scripts. Everything Hermes installs lives inside a Docker named volume (`hermes-home`) mounted at `/home/hermes`.
+
+### Which mode do I want?
+
+| Mode | Compose file | Shape | Supervision & restarts | Privileges |
+| --- | --- | --- | --- | --- |
+| **Supervised (default)** | `docker-compose.yml` | 1 one-shot (`bootstrap`) + 4 workload containers (`gateway`, `dashboard`, `leafwiki`, `resync`) | Nothing inside the image restarts a dead process; the container exits and Docker Compose or an external supervisor (e.g. OpenShell) restarts it. `gateway` is `restart: unless-stopped`; the opt-in workloads are `restart: on-failure` so they stay stopped when deliberately disabled (no dashboard auth, `LEAFWIKI_DATA_DIR=`). | Unprivileged (UID `1000`, `init: true`, no `privileged: true`) |
+| **Systemd PID 1 (alternative)** | `docker-compose.systemd.yml` | Single container (`hermes-agent`) | `systemd --user` with linger (`Restart=` in unit files), inspected via `journalctl --user -u ...`. | Requires `privileged: true` and `cgroup: private` |
+
+Both compose files use `name: hermes-agent`, so switching between them reuses the same `hermes-home` volume.
+
+### Supervised mode (default)
+
+In supervised mode, `scripts/container-entrypoint.sh` dispatches each container's subcommand directly without `systemd`, `systemctl`, or `loginctl`. If invoked as `root`, it ensures `/home/hermes` ownership (`1000:1000`), writes the container env bridge, and drops to `hermes` (`1000:1000`) via `setpriv` before `exec`. Each long-running service sets `init: true` so `SIGTERM` is forwarded cleanly to the `exec`'d process.
+
+**Supervisor semantics:** Nothing inside the container restarts a crashed or exited process—when a workload exits, its container exits and Compose (`restart: unless-stopped`) or OpenShell brings it back. By contrast, `docker-compose.systemd.yml` delegates process restarts to `systemd --user` unit `Restart=` policies inside a single container, and the `legacy` branch used `s6-overlay` / `s6-supervisor.sh`. Healthchecks are omitted in `docker-compose.yml` because there is no `systemd` to query and optional workloads such as `dashboard` may stay stopped when unconfigured.
+
+### Systemd mode (`docker-compose.systemd.yml`)
+
+Start the alternative single-container systemd setup with:
+
+```bash
+docker compose -f docker-compose.systemd.yml up -d
+docker exec hermes-agent journalctl -u hermes-bootstrap -f
+```
+
+| Step | Component | What happens |
+| --- | --- | --- |
+| 1 | `scripts/container-entrypoint.sh` | Runs briefly as root, writes container env vars to `/run/hermes-container.env` on tmpfs, ensures `/home/hermes` ownership and linger, then `exec /usr/sbin/init`. |
+| 2 | `systemd` (PID 1) | Boots the system manager, mounts tmpfs `/run` and `/tmp`, and starts `user@1000.service` because linger (keeping a user's systemd instance running without an active login) is enabled for `hermes`. |
+| 3 | `systemd/10-hermes-container-env` | A user environment generator that reads `/run/hermes-container.env` so `systemd --user` units see `.env` variables without baking secrets into disk. |
+| 4 | `hermes-units.service` | Runs on every boot: copies the dashboard/leafwiki units from the image into `~/.config/systemd/user/`, renders the resync timer, enables the services, restarts any service whose unit file changed. It skips the gateway unit once it exists, because upstream owns that file. |
+| 5 | `hermes-bootstrap.service` | On first boot (when `/home/hermes/.hermes/.bootstrap-done` is missing), runs `install.sh --non-interactive --no-gateway-service`, calls `hermes-sync-units.sh`, and writes `.bootstrap-done`. Skipped on every later boot. |
+| 6 | Enabled user units | `user@1000.service` starts the enabled user services directly on later boots. |
+
+## Services
+
+All Hermes workloads run as systemd user services (services managed by `systemd --user` for UID `1000`, `hermes`) defined by unit files (systemd service configuration files) under `~/.config/systemd/user/`:
+
+| Unit | What it runs | Port | When it starts |
+| --- | --- | --- | --- |
+| `hermes-gateway.service` | `hermes gateway run --replace` | `9120` (webapp), `8642` (API) | Always on boot |
+| `hermes-dashboard.service` | `hermes dashboard --no-open` | `9119` | On boot if loopback or auth provider is set |
+| `hermes-leafwiki.service` | `/usr/local/bin/leafwiki` | `9000` | Enabled by default unless `LEAFWIKI_DATA_DIR=` is empty |
+| `hermes-leafwiki-resync.timer` | Triggers `hermes-leafwiki-resync.service` (`SIGHUP`) | — | Enabled by default unless `LEAFWIKI_DATA_DIR=` is empty |
+
+`hermes gateway install` refuses to write a user-scope systemd unit inside a container (`Refusing to install a user-scope systemd gateway service inside a container`). This repository therefore ships a seed copy of `hermes-gateway.service`; the first `hermes gateway run` rewrites it to match the installed checkout (`Updated gateway user service definition to match the current Hermes install`), and from then on upstream owns that file. `hermes-units.service` leaves it alone once it exists.
+
+To inspect or control user services from the host, pass `-u hermes` and `XDG_RUNTIME_DIR=/run/user/1000`:
+
+```bash
+docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent \
+  systemctl --user status hermes-gateway hermes-dashboard --no-pager
+
+docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent \
+  journalctl --user -u hermes-gateway -n 50 --no-pager
+
+docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent \
+  systemctl --user restart hermes-gateway
+```
+
+## Supervised mode (without systemd)
+
+For external supervisors (such as OpenShell) that own PID 1 and run each workload as its own unprivileged process without `--privileged`, `scripts/container-entrypoint.sh` dispatches subcommands directly without `systemd`, `systemctl`, or `loginctl`. If invoked as `root`, each supervised subcommand drops to `hermes` (`1000:1000`) before `exec`; running directly as `--user 1000:1000` also works.
+
+| Command | Behaviour |
+| --- | --- |
+| `init` (default `CMD`) | Writes `/run/hermes-container.env`, prepares `/home/hermes` and linger, then `exec /usr/sbin/init`. |
+| `bootstrap` | Runs first-boot installation into `/home/hermes` without `systemd` (no-op once `.bootstrap-done` and the `hermes` binary exist). |
+| `gateway` | `exec hermes gateway run --replace` as `hermes`. |
+| `dashboard` | Runs the auth guard (`hermes-dashboard-check.sh`), then `exec hermes dashboard --no-open`. |
+| `leafwiki` | Runs the `LEAFWIKI_DATA_DIR` guard (`hermes-leafwiki-check.sh`), then `exec leafwiki`. |
+| `resync` | Runs the foreground `SIGHUP` loop every `LEAFWIKI_RESYNC_FREQ` (stops cleanly on `SIGTERM`). |
+| `env` | Prints the container environment bridge (`/run/hermes-container.env`, or `~/.hermes/.container-env` `0600` when `/run` is not writable as `hermes`). |
+
+```bash
+# 1. First-boot install into the volume (safe to re-run on every start)
+docker run --rm --init -v hermes-home:/home/hermes \
+  ghcr.io/nextgencontributions/hermes-docker:latest bootstrap
+
+# 2. Run the gateway in supervised mode (no --privileged, no systemd)
+docker run -d --init -v hermes-home:/home/hermes -p 9120:9120 \
+  ghcr.io/nextgencontributions/hermes-docker:latest gateway
+```
+
+## The volume
+
+`docker-compose.yml` mounts a single named volume (`hermes-home`) at `/home/hermes`. A standard Hermes source install writes across multiple directories inside `$HOME`, so keeping all of `/home/hermes` in one volume preserves both application state and systemd enablement symlinks across image upgrades:
+
+| Path | Contents |
+| --- | --- |
+| `/home/hermes/.hermes` | Hermes checkout (`hermes-agent/`), `config.yaml`, `.env`, `state.db`, sessions, memories, skills, `.bootstrap-done` |
+| `/home/hermes/.local` | `bin/hermes` wrapper, `uv`, and PM-managed Python/Node toolchains |
+| `/home/hermes/.config` | `systemd/user/` unit files and `default.target.wants/` symlinks, `gh/` CLI config |
+| `/home/hermes/.cache` | Package and download caches |
+
+`docker compose stop` followed by `start`, and `docker compose down` followed by `up -d`, both keep `hermes-home` intact. Running `docker compose down -v` deletes `hermes-home` and permanently destroys all Hermes code, config, keys, memories, and sessions.
+
+Back up or restore the volume using a throwaway container and `tar`:
+
+```bash
+# Backup
+docker run --rm -v hermes-agent_hermes-home:/data -v "$PWD":/backup \
+  public.ecr.aws/amazonlinux/amazonlinux:2023-minimal \
+  tar -czf /backup/hermes-home-backup.tar.gz -C /data .
+
+# Restore into an existing volume
+docker run --rm -v hermes-agent_hermes-home:/data -v "$PWD":/backup \
+  public.ecr.aws/amazonlinux/amazonlinux:2023-minimal \
+  tar -xzf /backup/hermes-home-backup.tar.gz -C /data
+```
+
+If you replace `hermes-home:/home/hermes` with a host bind mount (such as `./data:/home/hermes`), Docker does not copy `/etc/skel` files on first mount and the directory may start owned by `root`. `scripts/container-entrypoint.sh` fixes `/home/hermes` top-level ownership to `1000:1000` and copies missing `.bash*` files automatically, but any pre-existing files inside a bind mount must already be readable by UID `1000`.
+
+## Ports and auth
+
+Every published port in `docker-compose.yml` binds to `127.0.0.1` on the host by default:
+
+| Service | Container port | Host bind variable | Host port variable | Container port variable |
+| --- | --- | --- | --- | --- |
+| Standalone Dashboard | `9119` | `HERMES_DASHBOARD_BIND` | `HERMES_DASHBOARD_HOST_PORT` | `HERMES_DASHBOARD_PORT` |
+| Gateway Webapp | `9120` | `HERMES_WEBAPP_BIND` | `HERMES_WEBAPP_HOST_PORT` | — (fixed in `config.yaml`) |
+| API Server | `8642` | `API_SERVER_BIND` | `API_SERVER_HOST_PORT` | `API_SERVER_PORT` |
+| Leafwiki | `9000` | `LEAFWIKI_BIND` | `LEAFWIKI_HOST_PORT` | `LEAFWIKI_PORT` |
+
+`hermes dashboard` is deprecated in favor of the gateway Webapp on port `9120` and has no built-in service installer. Inside a container it must bind `0.0.0.0` to be reachable through Docker port forwarding, and Hermes refuses non-loopback binds unless an auth provider is configured (see the [webapp auth documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/webapp-auth)). `hermes-dashboard.service` uses `ExecCondition=/usr/local/bin/hermes-dashboard-check.sh` and `RestartPreventExitStatus=78` so it stays cleanly inactive instead of crash-looping when no credentials are configured. Set `HERMES_DASHBOARD_SESSION_TOKEN` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env` to enable it.
+
+## Leafwiki
+
+[Leafwiki](https://github.com/perber/leafwiki) is enabled by default, storing its data at `/home/hermes/.hermes/leafwiki` inside the volume. Set `LEAFWIKI_DATA_DIR=` (explicitly empty) in `.env` or container environment to disable Leafwiki and its resync timer.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `S6_RC_DIR` | `/etc/s6-overlay/s6-rc.d` | Root of the `s6-rc.d` definition tree |
-| `S6_SUPERVISOR_BUNDLES` | `user user2` | Ordered space/comma-separated bundles to start |
-| `S6_SUPERVISOR_SKIP` | `main-hermes` | Space/comma-separated service names to skip |
-| `S6_SUPERVISOR_STOP_GRACE` | `5` | Seconds after `SIGTERM` before `SIGKILL` (unless `timeout-kill` is set) |
-| `S6_SUPERVISOR_FINISH_TIMEOUT` | `5` | Seconds for `finish` scripts when `timeout-finish` is absent (`0` = none) |
-| `S6_SUPERVISOR_RESTART_DELAY` | `1` | Initial restart delay in seconds |
-| `S6_SUPERVISOR_RESTART_MAX_DELAY` | `30` | Maximum exponential backoff delay in seconds |
-| `S6_SUPERVISOR_MAX_CRASHES` | `5` | Consecutive rapid crashes before stopping restarts |
-| `S6_SUPERVISOR_CRASH_WINDOW` | `60` | Uptime in seconds after which the crash counter resets |
-| `S6_SUPERVISOR_LOG_PREFIX` | `[supervisor]` | Prefix for lifecycle logs (written to `stderr`) |
+| `LEAFWIKI_DATA_DIR` | `/home/hermes/.hermes/leafwiki` | Directory for wiki data inside the volume; set `LEAFWIKI_DATA_DIR=` (empty) to disable Leafwiki |
+| `LEAFWIKI_HOST` | `0.0.0.0` | Listen address inside the container |
+| `LEAFWIKI_PORT` | `9000` | Listen port inside the container |
+| `LEAFWIKI_JWT_SECRET` | unset | JWT signing secret for Leafwiki auth |
+| `LEAFWIKI_ADMIN_PASSWORD` | unset | Initial admin password |
+| `LEAFWIKI_ALLOW_INSECURE` | unset | Set `true` when serving plain HTTP behind loopback or a local proxy |
+| `LEAFWIKI_RESYNC_FREQ` | `1h` | Timer interval for `hermes-leafwiki-resync.timer` (plain seconds or systemd spans such as `30m`, `1h`, `6h`) |
 
-Behaviour differences to be aware of:
+When enabled, `hermes-leafwiki-resync.timer` periodically triggers `hermes-leafwiki-resync.service`, which sends `SIGHUP` to `leafwiki` so it rescans Markdown files edited outside the web UI.
 
-- `docker run --user <arbitrary uid>` is still rejected by the base wrapper; the
-  baked `hermes` UID (`10000`) is the supported identity.
-- `MAIN_CMD` itself is not restarted on exit; its exit code becomes the container's
-  exit code.
-- The dashboard refuses non-loopback binds without an auth provider, so expose
-  it deliberately (loopback plus your own proxy, or set an auth provider).
+## Tools in the image
 
-## Leafwiki service
-
-This image ships [Leafwiki](https://github.com/perber/leafwiki) as optional supervised s6-overlay longrun services. Leafwiki provides a Markdown wiki editor/viewer that's compatible with the wiki that Hermes generates.
-
-- Leafwiki is **only enabled when `LEAFWIKI_DATA_DIR` is set**. If the variable is unset, both the `leafwiki` and `leafwiki-resync` services are disabled.
-- The `leafwiki` service runs `/usr/local/bin/leafwiki` as the `hermes` user.
-- The `leafwiki-resync` service sends `SIGHUP` to the running `leafwiki` process at the interval configured by `LEAFWIKI_RESYNC_FREQ`. Leafwiki uses this signal to rescan its data directory for Markdown files that were changed outside the wiki UI, so external edits are picked up without restarting the service.
-- `LEAFWIKI_DATA_DIR` sets the leafwiki data directory (for example `/opt/data/leafwiki`).
-
-## Persistent data and the custom entrypoint
-
-Hermes performs a lot of read/write activity in its home folder. At times, it can generate a great amount of bloat during its operation. In cloud environments that use network-backed storage such as **Amazon EFS**, this can become expensive because every I/O operation is charged and adds latency.
-
-To reduce that cost, this image uses [`rclone`](https://rclone.org/) inside a custom [`entrypoint.sh`](entrypoint.sh). Important persistent files and folders can either be copied between the network volume and the container's fast local disk, or symlinked directly to the network volume. Synced targets are cached locally while Hermes runs; a background job copies them back to the network volume, and a final copy runs on SIGTERM. Linked targets are read and written straight on the network volume and are not synced by the background job. Volatile, non-critical data never leaves the local disk and is discarded with the container.
-
-### Environment variables
-
-| Variable | Required | Description |
+| Tool | Version | Why it is there |
 | --- | --- | --- |
-| `PERSISTENT_DATA_HOME` | Yes | Root directory on the host (or network volume) where persistent data lives, e.g. `/efs/hermes-data`. |
-| `PERSISTENT_TARGETS_SYNC` | No* | Comma-separated list of files and/or folders inside `/opt/data` that should be kept in `$PERSISTENT_DATA_HOME`. Append `/` to a name to treat it as a directory. Entries may also specify a custom sync interval using the format `(target \| freq)`, e.g. `(wiki/ \| 60)`. `freq` follows the same format as `PERSISTENT_TARGETS_SYNC_FREQ` and overrides the default for that target. Spaces around the target, `\|`, and frequency are allowed. |
-| `PERSISTENT_TARGETS_SYNC_EXCLUSIONS` | No | Comma-separated list of paths or patterns inside `/opt/data` that should be skipped when syncing directory targets from `PERSISTENT_TARGETS_SYNC`. Paths are translated to be relative to each directory target before being passed to rclone as `--exclude` filters. Append `/` to directory exclusions to exclude them recursively. |
-| `PERSISTENT_TARGETS_SYNC_FREQ` | No | Default interval between background syncs from local disk back to `$PERSISTENT_DATA_HOME`. Plain seconds or a suffix of `s`, `m`, `h`, `d`. Defaults to `3600` (1 hour). |
-| `PERSISTENT_TARGETS_LINK` | No* | Comma-separated list of files and/or folders inside `/opt/data` that should be **symlinked** directly into `$PERSISTENT_DATA_HOME`. Append `/` to a name to treat it as a directory. Linked targets are not copied by rclone and are not synced by the background service; Hermes reads and writes them straight on the network volume. |
-| `ADDITIONAL_PROFILES` | No | Comma-separated list of extra Hermes profile names. For each profile `<name>`, targets are also synced or symlinked between `$PERSISTENT_DATA_HOME/profiles/<name>` and `/opt/data/profiles/<name>`. |
-| `LEAFWIKI_DATA_DIR` | No | Path to the leafwiki data directory (for example `/opt/data/leafwiki`). When set, leafwiki and leafwiki-resync are started. When unset, both services stay disabled. |
-| `LEAFWIKI_RESYNC_FREQ` | No | Interval at which the `leafwiki-resync` service sends `SIGHUP` to leafwiki so it rescans for Markdown files changed outside the wiki UI. Plain seconds or a suffix of `s`, `m`, `h`, `d`. Defaults to `3600` (1 hour). |
-| `RCLONE_TRANSFERS` | No | Number of file transfers to run in parallel. Passed to rclone as `--transfers`. Defaults to `32`. |
-| `RCLONE_CHECKERS` | No | Number of checkers to run in parallel. Passed to rclone as `--checkers`. Defaults to `64`. |
+| `gh` | `2.106.1` | [GitHub CLI](https://github.com/cli/cli/releases) for PRs, issues, and repo workflows |
+| `soffice` | `26.8.3.1` | Headless [LibreOffice](https://www.documentfoundation.org/download/) (`--convert-to pdf` verified) for Office document conversion |
+| `pdftotext` | `24.08.0` | `poppler-utils` for PDF text and page extraction |
+| `blogwatcher-cli` | `0.2.1` | [blogwatcher-cli](https://github.com/julientant/blogwatcher-cli) for RSS/Atom feed monitoring |
+| `leafwiki` | `v0.15.2` | [Leafwiki](https://github.com/perber/leafwiki) Markdown wiki server |
+| `vim` | AL2023 repo | Terminal editor (`vim-enhanced`) |
+| `git`, `curl`, `tar`, `gzip`, `find` | AL2023 repo | Required by the Hermes installer and agent shell tools |
+| `jq`, `unzip`, `xz`, `less`, `openssh-clients`, `procps-ng`, `util-linux` | AL2023 repo | JSON processing, archive extraction, paging, SSH git, and process/user tools |
+| `systemd`, `loginctl` | AL2023 repo | PID 1 service manager and user-session linger |
 
-*At least one of `PERSISTENT_TARGETS_SYNC` or `PERSISTENT_TARGETS_LINK` must be set for the wrapper to do anything with persistent data.
+LibreOffice `26.8.3` from the TDF RPM bundle occupies 731 MB in `/opt`—the single largest contributor to the 1.82 GB image size. To build a smaller image without Office conversion, comment out the LibreOffice `RUN` block and the `libX*`/`cups-libs`/`fontconfig`/`freetype`/`nss`/`nspr` packages in `Dockerfile`.
 
+## Updating
 
-### Permissions
+Hermes updates and base-image updates are independent:
 
-- **Do not** set `USER hermes` in the Dockerfile and **do not** start the container with `--user`. The Hermes base image is designed to start as root and drop to the `hermes` user internally.
-- The wrapper runs **as root** so it can configure rclone, create directories, and `chown` the synced data to the user the Hermes runtime will run as.
-- If you remap the `hermes` user with `HERMES_UID`/`HERMES_GID` (or the `PUID`/`PGID` aliases), the wrapper uses the same UID/GID for the persistent volume so ownership stays consistent.
-- On EFS and similar network filesystems, the container root must be allowed to create directories and change ownership. If your filesystem is configured with root squashing, either disable it for the mount or set the directory owner on the host to the expected UID/GID before starting the container.
+| What you want to update | Command | What changes |
+| --- | --- | --- |
+| Hermes Agent, Python/Node tools, skills | `docker compose exec -u hermes -it gateway /home/hermes/.local/bin/hermes update` (or `docker exec -u hermes -it hermes-agent /home/hermes/.local/bin/hermes update` in systemd mode) | Updates `/home/hermes/.hermes/hermes-agent` and toolchains inside the volume |
+| OS packages, `systemd`, `gh`, `soffice`, `leafwiki` | `docker compose pull && docker compose up -d` (or `docker compose up -d --build`) | Replaces the container image while keeping `/home/hermes` intact |
 
-### How it works
+## Security notes
 
-At startup the entrypoint reads `PERSISTENT_DATA_HOME`, `PERSISTENT_TARGETS_SYNC`, `PERSISTENT_TARGETS_SYNC_EXCLUSIONS`, `PERSISTENT_TARGETS_LINK`, and `PERSISTENT_TARGETS_SYNC_FREQ`. It then prepares persistent data in two independent ways: **link** targets are symlinked straight to the network volume, and **sync** targets are copied between the network volume and the container's local disk.
+The default supervised setup (`docker-compose.yml`) runs without `privileged: true`: each workload drops to UID `1000` (`hermes`) before `exec`. The alternative `systemd` PID 1 setup (`docker-compose.systemd.yml`) still requires `privileged: true` because `systemd` in AL2023 needs full container privileges under Docker; a privileged container's `root` has full capabilities on the host kernel, so treat that mode's container boundary as an isolation convenience rather than a security sandbox. Published ports bind to `127.0.0.1` by default; if you expose the Webapp or API remotely, run on a dedicated host and terminate TLS over a VPN or tunnel rather than setting `*_BIND=0.0.0.0` on a public interface. See the [Hermes Docker guide](https://hermes-agent.nousresearch.com/docs/user-guide/docker) for upstream deployment notes.
 
-If a target is listed in both variables, the link takes precedence and rclone ignores it.
+## What changed from `legacy`
 
-#### Persistent link (`PERSISTENT_TARGETS_LINK`)
+The previous multi-flavor, `rclone`-synced setup is preserved on branch `legacy` (`git checkout legacy` to inspect or use it).
 
-These targets are symlinked from `$PERSISTENT_DATA_HOME` into `/opt/data` before Hermes starts.
+| Area | `legacy` | Current (`main`) |
+| --- | --- | --- |
+| Base image | `nousresearch/hermes-agent` | `public.ecr.aws/amazonlinux/amazonlinux:2023-minimal` |
+| Image flavors | 3 (`Dockerfile`, `nonroot`, `nonroot-openshell`) | 1 (`Dockerfile`) |
+| Supervision | `s6-overlay` and custom `s6-supervisor.sh` | `systemd` PID 1 + `systemd --user` with linger |
+| Persistence | `rclone` sync/link scripts copying to `/opt/data` | Single `/home/hermes` Docker volume |
+| Python / Node packages | `uv add` and `npm install -g` baked into image | Installed and managed by Hermes in `/home/hermes` |
+| LibreOffice | Debian `libreoffice-core-nogui` | TDF `26.8.3` RPM bundle in `/opt` + X11/NSS/font libs |
 
-- A trailing `/` means the target is a directory.
-- Source files that do not exist yet get an empty placeholder on the persistent volume so the symlink is not dangling.
-- When the target ends with `.db`, any SQLite companion files (`.db-shm` and `.db-wal`) created at runtime are written next to the **real** database on the persistent volume.
-- The same targets are linked for each profile in `ADDITIONAL_PROFILES` to `/opt/data/profiles/<profile>`.
-- Hermes reads and writes these targets directly on the network volume. They are not copied by the background service.
+## What surprised us
 
-#### Persistent sync (`PERSISTENT_TARGETS_SYNC`)
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Capability-only container (`--cap-add SYS_ADMIN/SYS_TIME --security-opt seccomp=unconfined`) exited 255 with empty logs | `systemd` in AL2023 requires full container privileges under Docker | Use `privileged: true` and `cgroup: private` |
+| `docker compose config` rejected `cgroupns: private` (`services.t.cgroupns false schema`) | The Compose schema names the cgroup namespace key `cgroup` | Use `cgroup: private` in `docker-compose.yml` |
+| `dnf list` / `--downloadonly` failed during image build | In `amazonlinux:2023-minimal`, `dnf` is a symlink to `microdnf` | Use `microdnf install -y --setopt=install_weak_deps=0` |
+| `No package matches 'libreoffice-core-nogui'` | AL2023 has no LibreOffice packages (`libreoffice-core-nogui` is Debian-only); `soffice` also died on missing `libXinerama.so.1`, `libssl3.so`, `libX11-xcb.so.1` | Install TDF `26.8.3` RPMs with `rpm -Uvh --nodeps` plus the 22 measured X11/NSS/font libs |
+| `user@1000.service` failed with `status=224/PAM` on the GitHub runner (worked on Fedora with the same image) | The stock `systemd-user` PAM stack includes `system-auth`, whose `pam_unix` account check cannot read the shadow entry in the minimal image | Ship `/etc/pam.d/systemd-user` with a permit-only stack (`pam_permit` + optional `pam_systemd`); nothing in the container needs PAM to authenticate |
+| `hermes gateway install` refused to run in the container | Upstream CLI blocks user-scope unit writes when it detects a container | Ship `systemd/hermes-gateway.service` and enable it directly via `systemctl --user` |
+| `hermes-dashboard` crash-looped with exit `78/CONFIG` when `.env` had dummy credentials | `ExecCondition` saw non-empty placeholder vars, then `hermes dashboard` rejected the invalid hash | Add `RestartPreventExitStatus=78` and leave auth vars commented in `.env.example` |
+| `network-online.target` stalled boot | Containers without a network manager often never activate `network-online.target` | Order bootstrap `After=network.target` and retry `curl` with exponential backoff |
 
-The entrypoint configures an rclone `persistent:` alias remote that points to `$PERSISTENT_DATA_HOME`, then copies the remaining sync targets from the persistent volume to `/opt/data` before Hermes starts.
+## Troubleshooting
 
-- A trailing `/` means the target is a directory.
-- When the target ends with `.db`, the SQLite companion files (`.db-shm` and `.db-wal`) are synced as well.
-- The same targets are synced for each profile in `ADDITIONAL_PROFILES` to `/opt/data/profiles/<profile>`.
-- Hermes runs with these files on local disk, so runtime I/O for them is local.
-
-##### Sync exclusions (`PERSISTENT_TARGETS_SYNC_EXCLUSIONS`)
-
-Directory targets listed in `PERSISTENT_TARGETS_SYNC` can be partially excluded via `PERSISTENT_TARGETS_SYNC_EXCLUSIONS`.
-
-- Each exclusion is interpreted as a path relative to `/opt/data`. For example, with `PERSISTENT_TARGETS_SYNC: "logs/"` and `PERSISTENT_TARGETS_SYNC_EXCLUSIONS: "logs/temp/"`, the `logs/temp/` directory is skipped during sync.
-- Exclusions are translated to be target-relative before being passed to rclone as `--exclude` filters, so each directory target only receives the filters that apply to it.
-- Patterns that do not start with a target name are treated as target-relative filters (for example `*.tmp` excludes temporary files inside every synced directory).
-- Directory exclusions should end with `/` so rclone recursively excludes the directory and its contents.
-- Exclusions only apply to directory sync targets; file targets are synced as a single path and cannot be partially excluded.
-- The same exclusions are applied to each profile in `ADDITIONAL_PROFILES`.
-
-#### Background sync and shutdown
-
-After the startup setup, the original Hermes entrypoint `/opt/hermes/docker/entrypoint-dispatch.sh` starts.
-
-- A background service schedules each sync target independently and copies it from `/opt/data` back to `persistent:` when its own interval elapses. Targets without a custom interval use `PERSISTENT_TARGETS_SYNC_FREQ`.
-- Link targets are never synced by this service.
-- When the container receives `SIGTERM`, the background service stops and one final sync to `persistent:` runs before exit. The service has unlimited finish timeout and `docker-compose.yml` uses a longer `stop_grace_period` so the final upload is not killed before it completes.
-- Checksum/hash comparisons are not used because they are expensive over network storage such as EFS; rclone compares by size and modification time instead.
-
-### Example
-
-```yaml
-services:
-  hermes:
-    build: .
-    environment:
-      PERSISTENT_DATA_HOME: /opt/data/efs
-      PERSISTENT_TARGETS_SYNC: "config.yaml,(state.db| 5m),logs/,(memories/| 10m)"
-      PERSISTENT_TARGETS_SYNC_EXCLUSIONS: "logs/temp/,memories/cache/*.tmp"
-      PERSISTENT_TARGETS_LINK: "SOUL.md, projects.db, wiki/"
-      ADDITIONAL_PROFILES: "work,home"
-      PERSISTENT_TARGETS_SYNC_FREQ: 1h
-    volumes:
-      - hermes-network-storage:/opt/data/efs
-```
-
-In this example:
-
-- `SOUL.md`, `projects.db`, and `wiki/` are symlinked straight to the network disk. They are read and written directly on `$PERSISTENT_DATA_HOME` and are not handled by the background sync service.
-- `config.yaml` and `logs/` are copied from the network disk to `/opt/data` at startup and synced back every hour. `logs/temp/` is excluded from the `logs/` sync.
-- `state.db` (plus `state.db-shm` and `state.db-wal`) is synced back every 5 minutes.
-- `memories/` is copied from the network disk to `/opt/data` as a directory at startup and synced back every 10 minutes. `memories/cache/*.tmp` is excluded from the `memories/` sync.
-- The same targets are also synced or linked for the `work` and `home` profiles under `/opt/data/profiles/work` and `/opt/data/profiles/home`.
-- All other Hermes read/write traffic uses the container's local disk.
-
-## OpenShell variant: `Dockerfile.nonroot-openshell`
-
-For running the image under OpenShell (credential-injecting sandbox proxy). Built on the nonroot image, adds two changes:
-
-- Copilot validator accepts OpenShell placeholders (`openshell:resolve:env:<KEY>`). Build fails if the upstream anchor changes.
-- Entrypoint re-syncs provider placeholders into `$HERMES_HOME/.env` before dashboard and gateway start.
-
-Entrypoint, Cmd, user, and workdir match the nonroot image.
-
-```bash
-docker build -f Dockerfile.nonroot-openshell -t ghcr.io/nextgencontributions/hermes-docker:nonroot-openshell .
-```
-
-Check: `validate_copilot_token('openshell:resolve:env:X')` → `(True, 'OK')`; `validate_copilot_token('xyz_bad')` → `False`.
+| Problem | Likely cause | What to do |
+| --- | --- | --- |
+| `bootstrap` fails or `gateway` refuses to start on first boot | Transient network failure fetching `install.sh`, Python, or plugins | Check `docker compose logs -f bootstrap` (or `docker exec hermes-agent journalctl -u hermes-bootstrap -n 100 --no-pager` in systemd mode); `bootstrap` only writes `.bootstrap-done` on success, so `docker compose up -d` retries cleanly. |
+| `dashboard` restarts or `hermes-dashboard.service` is `inactive (dead)` | Expected when no auth provider is configured for `0.0.0.0` | Set `HERMES_DASHBOARD_SESSION_TOKEN` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`, then `docker compose up -d`. |
+| Webapp answers `Hermes is unavailable — The Webapp is not built` | The official installer ships the webapp source but does not build the bundle. First-boot bootstrap now builds it; a volume created before that fix still lacks it, and `hermes-bootstrap.service` never runs again once `.bootstrap-done` exists | Build it once inside the running container: `docker exec -u hermes -e HOME=/home/hermes <container> /home/hermes/.local/bin/hermes webapp --build-only` (supervised: `hermes-agent-gateway-1`; systemd: `hermes-agent`), then reload the page |
+| `systemctl --user` prints `Failed to connect to bus` | Using `systemctl` in supervised mode, or missing `XDG_RUNTIME_DIR` in systemd mode | In supervised mode there is no `systemd`—use `docker compose logs` / `docker compose restart <service>`. In `docker-compose.systemd.yml` mode, run `docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent systemctl --user ...`. |
+| `Bind for 127.0.0.1:9119 failed: port is already allocated` | Another service on the host is using `9119`, `9120`, `8642`, or `9000` | Override `HERMES_DASHBOARD_HOST_PORT`, `HERMES_WEBAPP_HOST_PORT`, `API_SERVER_HOST_PORT`, or `LEAFWIKI_HOST_PORT` in `.env`. |
+| Accidentally ran `docker compose down -v` | `-v` deletes the `hermes-home` named volume | Restore from your `tar` backup (see "The volume"); otherwise `docker compose up -d` performs a fresh install. |

@@ -1,31 +1,84 @@
-# https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/docker.md#docker-compose-example
+# Supervised mode (default): one unprivileged container per workload, no systemd,
+# no `privileged: true`. For the single-container systemd PID 1 alternative, see
+# `docker-compose.systemd.yml`.
+#
+# - `bootstrap` is a one-shot container that installs Hermes into `hermes-home`
+#   and must complete before `gateway`, `dashboard`, `leafwiki`, and `resync` start.
+# - All services share the single `hermes-home` volume — do not scale `gateway`
+#   beyond 1 replica.
 
 name: hermes-agent
 
+x-hermes-base: &hermes-base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: ghcr.io/nextgencontributions/hermes-docker:latest
+  environment:
+    LEAFWIKI_DATA_DIR: ${LEAFWIKI_DATA_DIR-/home/hermes/.hermes/leafwiki}
+  env_file:
+    - path: ./.env
+      required: false
+  volumes:
+    - hermes-home:/home/hermes
+
 services:
-  hermes-agent:
-    container_name: hermes-agent
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: hermes-agent-custom:${HERMES_AGENT_VERSION:-latest}
+  bootstrap:
+    <<: *hermes-base
+    command: ["bootstrap"]
+    restart: "no"
+
+  gateway:
+    <<: *hermes-base
+    command: ["gateway"]
+    init: true
     restart: unless-stopped
-    # Give s6-overlay and the persistent-sync final-upload finish script enough
-    # time to complete before Docker sends SIGKILL. The default 10s is usually
-    # too short when there is data to sync back to the network volume.
-    stop_grace_period: 60s
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
     ports:
-      - ${HERMES_DASHBOARD_HOST:+${HERMES_DASHBOARD_HOST}:}${HERMES_DASHBOARD_PORT:-9119}:${HERMES_DASHBOARD_PORT:-9119}
-      - ${API_SERVER_HOST:+${API_SERVER_HOST}:}${API_SERVER_PORT:-8642}:${API_SERVER_PORT:-8642}
-      - ${LEAFWIKI_HOST:+${LEAFWIKI_HOST}:}${LEAFWIKI_PORT:-9000}:${LEAFWIKI_PORT:-9000}
-    command: gateway run
-    environment:
-      - HERMES_DASHBOARD=1
-      - API_SERVER_ENABLED=0
-    env_file:
-      - ./.env
-    volumes:
-      - hermes-data:/opt/data/efs
+      # `<bind>:<host port>:<container port>`. Webapp port is fixed at 9120
+      # inside the container (configured in config.yaml); API follows API_SERVER_PORT.
+      - "${HERMES_WEBAPP_BIND:-127.0.0.1}:${HERMES_WEBAPP_HOST_PORT:-9120}:9120"
+      - "${API_SERVER_BIND:-127.0.0.1}:${API_SERVER_HOST_PORT:-8642}:${API_SERVER_PORT:-8642}"
+
+  dashboard:
+    <<: *hermes-base
+    command: ["dashboard"]
+    init: true
+    # on-failure, not unless-stopped: with no auth provider for its 0.0.0.0 bind the
+    # entrypoint exits 0 on purpose, and the container must stay stopped instead of
+    # crash-looping. A real crash still restarts.
+    restart: on-failure
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    ports:
+      - "${HERMES_DASHBOARD_BIND:-127.0.0.1}:${HERMES_DASHBOARD_HOST_PORT:-9119}:${HERMES_DASHBOARD_PORT:-9119}"
+
+  leafwiki:
+    <<: *hermes-base
+    command: ["leafwiki"]
+    init: true
+    # on-failure: `LEAFWIKI_DATA_DIR=` deliberately disables leafwiki (exit 0).
+    restart: on-failure
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    ports:
+      - "${LEAFWIKI_BIND:-127.0.0.1}:${LEAFWIKI_HOST_PORT:-9000}:${LEAFWIKI_PORT:-9000}"
+
+  resync:
+    <<: *hermes-base
+    command: ["resync"]
+    init: true
+    # on-failure: stays stopped when leafwiki is disabled (exit 0).
+    restart: on-failure
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      leafwiki:
+        condition: service_started
 
 volumes:
-  hermes-data:
+  hermes-home:

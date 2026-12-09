@@ -1,122 +1,157 @@
+# syntax=docker/dockerfile:1
+
 # v0.2.1
-FROM ghcr.io/julientant/blogwatcher-cli@sha256:e7a5d0cb2dcb94602ea89623236331219755bc4ff97ea4d3a9a7ae8a2ca7d36e AS blogwatcher-cli
+FROM ghcr.io/julientant/blogwatcher-cli:0.2.1@sha256:e7a5d0cb2dcb94602ea89623236331219755bc4ff97ea4d3a9a7ae8a2ca7d36e AS blogwatcher
 
-# v0.13.0
-FROM ghcr.io/perber/leafwiki@sha256:c40904dafd9db81ca2c9334e8c67fb168d175876111fc1fd9a00e3715b66775b as leafwiki
+# v0.15.2
+FROM ghcr.io/perber/leafwiki:v0.15.2@sha256:9b99a1cdab68ba529c9614774122429ace5b0c39c70fbce5109cbd9d1b9fef95 AS leafwiki
 
-# v0.21.6
-FROM nousresearch/hermes-agent@sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-# Create symbolic links for uv and uvx binaries to make them easily accessible.
-# The base image only ships the toolchain matching its own architecture
-# (uv-<version>-linux-x64 on amd64, uv-<version>-linux-arm64 on arm64), so the
-# suffix is derived from the BuildKit platform instead of being hardcoded.
 ARG TARGETARCH
+ARG GH_VERSION=2.106.1
+ARG LIBREOFFICE_VERSION=26.8.3
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+# Install systemd, user-manager dependencies, CLI tools, installer prerequisites,
+# and the shared libraries required by headless LibreOffice.
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        systemd \
+        dbus \
+        shadow-utils \
+        vim-enhanced \
+        poppler-utils \
+        git \
+        tar \
+        gzip \
+        findutils \
+        ca-certificates \
+        libatomic \
+        util-linux \
+        procps-ng \
+        unzip \
+        xz \
+        which \
+        jq \
+        less \
+        openssh-clients \
+        libXinerama \
+        libX11 \
+        libXext \
+        libXrender \
+        libSM \
+        libICE \
+        libXt \
+        libXrandr \
+        libXcursor \
+        libXfixes \
+        libXi \
+        libX11-xcb \
+        libxcb \
+        libxkbcommon \
+        libxkbcommon-x11 \
+        cups-libs \
+        fontconfig \
+        freetype \
+        dbus-libs \
+        nss \
+        nspr && \
+    microdnf clean all && \
+    rm -rf /var/cache/dnf /var/cache/yum
+
+# Install GitHub CLI from official release tarball (arch-aware via TARGETARCH).
+RUN tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" \
+        -o "${tmpdir}/gh.tar.gz" && \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
+        -o "${tmpdir}/checksums.txt" && \
+    (cd "$tmpdir" && grep "gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" checksums.txt | sed "s/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz/gh.tar.gz/" | sha256sum -c -) && \
+    tar -xzf "${tmpdir}/gh.tar.gz" -C "$tmpdir" --strip-components=2 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" && \
+    install -m 0755 "${tmpdir}/gh" /usr/local/bin/gh && \
+    rm -rf "$tmpdir"
+
+# Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
+# The tarball is pinned by SHA-256 and the build fails if verification fails.
+# Reason: the TDF *mirror pool* is unreliable from CI. Measured on the amd64
+# runner, every attempt against the mirrorbrain redirector ended in
+# `curl: (60) ... unable to get local issuer certificate` while the arm64
+# runner succeeded, so retries alone cannot fix it — the redirect picked a
+# mirror with a broken certificate chain. Try direct mirrors in turn and keep
+# the first download whose checksum matches.
 RUN case "$TARGETARCH" in \
-        amd64) uv_suffix=x64 ;; \
-        arm64) uv_suffix=arm64 ;; \
-        *)     uv_suffix="$TARGETARCH" ;; \
+        amd64) lo_dir="x86_64"; lo_arch="x86-64"; \
+               lo_sha256="432c9da50c588cbf69c9f18d20f7e86497cb2f54e478ee3dbfbd0cb74dfd8993" ;; \
+        arm64) lo_dir="aarch64"; lo_arch="aarch64"; \
+               lo_sha256="41a09c1e1f117bda5de842eae96f558cde2d0da431da90247378a4b071b98acd" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac && \
-    uv_dir="$(ls -d /opt/hermes/tools/uv-*-linux-"${uv_suffix}"/)" && \
-    ln -s "${uv_dir}uv" /usr/local/bin/uv && \
-    ln -s "${uv_dir}uvx" /usr/local/bin/uvx
+    tmpdir="$(mktemp -d)" && \
+    lo_path="stable/${LIBREOFFICE_VERSION}/rpm/${lo_dir}/LibreOffice_${LIBREOFFICE_VERSION}_Linux_${lo_arch}_rpm.tar.gz" && \
+    got=0 && \
+    for base in \
+        "https://mirror.download.org/tdf/libreoffice" \
+        "https://mirrors.dotsrc.org/tdf/libreoffice" \
+        "https://ftp.osuosl.org/pub/tdf/libreoffice" \
+        "https://ftp.fau.de/tdf/libreoffice" \
+        "https://download.documentfoundation.org/libreoffice" ; do \
+        if curl -fsSL --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 \
+                "${base}/${lo_path}" -o "${tmpdir}/lo.tar.gz" && \
+           echo "${lo_sha256}  ${tmpdir}/lo.tar.gz" | sha256sum -c - >/dev/null 2>&1 ; then \
+            echo "LibreOffice bundle: ${base}"; got=1; break ; \
+        fi ; \
+        echo "LibreOffice bundle: ${base} unavailable, trying the next mirror" ; \
+    done && \
+    [ "$got" = 1 ] && \
+    tar -xzf "${tmpdir}/lo.tar.gz" -C "$tmpdir" && \
+    rpm -Uvh --nodeps "${tmpdir}"/LibreOffice_*_Linux_*_rpm/RPMS/*.rpm && \
+    ln -sf /opt/libreoffice26.8/program/soffice /usr/local/bin/soffice && \
+    rm -rf "$tmpdir"
 
-RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    npm install -g \
-    # Local browser mode for the agent
-    # https://hermes-agent.nousresearch.com/docs/user-guide/features/browser#local-browser-mode
-    agent-browser@">=0.31.1" \
-    # Create and manipulate PowerPoint presentations
-    # https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/productivity/productivity-powerpoint#creating-from-scratch
-    pptxgenjs@">=4.0.1" \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/security#tirith-pre-exec-security-scanning
-    tirith@">=0.4.2"
-
-RUN \
-    # Remove the .python-version file to avoid mismatch with the Python version used in 
-    # .venv folder, which could cause uv to download a different Python, thus breaking 
-    # the virtual environment.
-    rm /opt/hermes/.python-version && \
-    # Install additional packages to the existing .venv
-    uv add --no-cache --no-python-downloads \
-    # General tools to extract text from various document formats
-    # https://github.com/microsoft/markitdown#optional-dependencies
-    "markitdown[pptx,docx,xlsx,xls,pdf,audio-transcription,youtube-transcription]==0.1.6" \
-    # Lightweight PDF and document processing
-    # https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/productivity/productivity-pdf
-    pdfplumber>=0.11.10 \
-    reportlab>=5.0.1 \
-    pypdf>=6.18.1 \
-    pymupdf>=1.28.2 \
-    pymupdf4llm>=1.28.2 \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/features/browser#firecrawl-cloud-mode
-    firecrawl-py>=4.17.0 \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/media/media-youtube-content#setup
-    youtube-transcript-api>=1.2.4 \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/productivity/productivity-docx#prerequisites
-    python-docx>=1.2.0 \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/productivity/productivity-powerpoint#prerequisites
-    python-pptx>=1.0.2 \
-    # https://hermes-agent.nousresearch.com/docs/user-guide/features/browser#browser-use-mode-default
-    browser-use>=0.11.13 \
-    pydantic-settings>=2.14.2
-
-# Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool.
-# https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/research/research-blogwatcher
-COPY --from=blogwatcher-cli /blogwatcher-cli /usr/local/bin/blogwatcher-cli
-
-# Manage and edit local wiki via leafwiki tool.
-# https://github.com/perber/leafwiki
+# External single-binary tools.
+COPY --from=blogwatcher /blogwatcher-cli /usr/local/bin/blogwatcher-cli
 COPY --from=leafwiki /app/leafwiki /usr/local/bin/leafwiki
 
-# Set up GitHub CLI repository and keyring for installation.
-RUN mkdir -p -m 755 /etc/apt/keyrings \
-    && out=$(mktemp) && curl -fsSL -o$out https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-    && cat $out | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
-    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-    && mkdir -p -m 755 /etc/apt/sources.list.d \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+# Create unprivileged hermes user (uid/gid 1000) with systemd linger enabled.
+RUN groupadd -g 1000 hermes && \
+    useradd -u 1000 -g 1000 -m -s /bin/bash hermes && \
+    mkdir -p /var/lib/systemd/linger && \
+    touch /var/lib/systemd/linger/hermes && \
+    printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/hermes-path.sh && \
+    chmod 0644 /etc/profile.d/hermes-path.sh
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-    # GitHub CLI tool for interacting with GitHub from the command line.
-    gh \
-    # Vim text editor for editing files within the container.
-    vim \
-    # Install rclone for syncing important persistent data between the container's
-    # fast local disk and the remote/network-backed persistent volume.
-    rclone \
-    # LibreOffice core components without GUI for document processing.
-    libreoffice-core-nogui \
-    # Poppler utilities for PDF processing.
-    poppler-utils && \
-    # Clean up the apt cache to reduce the image size.
-    rm -rf /var/lib/apt/lists/*
+# Install bootstrap, service helpers, and systemd units.
+COPY scripts/ /usr/local/bin/
+RUN chmod 0755 \
+    /usr/local/bin/container-entrypoint.sh \
+    /usr/local/bin/hermes-bootstrap.sh \
+    /usr/local/bin/hermes-sync-units.sh \
+    /usr/local/bin/hermes-dashboard-check.sh \
+    /usr/local/bin/hermes-dashboard-run.sh \
+    /usr/local/bin/hermes-leafwiki-check.sh \
+    /usr/local/bin/hermes-leafwiki-resync.sh \
+    /usr/local/bin/hermes-healthcheck.sh
 
-# Wrap the original entrypoint to manage rclone sync before/after Hermes runs.
-# Keep the container starting as root here; the original Hermes entrypoint handles
-# its own privilege drop to the hermes user. This lets us create and chown the
-# persistent-data directories before the agent starts.
-COPY persistent-sync-lib.sh /usr/local/bin/persistent-sync-lib.sh
-COPY persistent-sync.sh /usr/local/bin/persistent-sync.sh
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x \
-    /usr/local/bin/persistent-sync-lib.sh \
-    /usr/local/bin/persistent-sync.sh \
-    /usr/local/bin/entrypoint.sh
+COPY systemd/10-hermes-container-env /usr/lib/systemd/user-environment-generators/10-hermes-container-env
+COPY systemd/pam.d-systemd-user /etc/pam.d/systemd-user
+RUN chmod 0755 /usr/lib/systemd/user-environment-generators/10-hermes-container-env && \
+    chmod 0644 /etc/pam.d/systemd-user
 
-# Register the persistent-sync service with the base image's s6-overlay setup.
-# The service periodically uploads local targets to the persistent volume and
-# performs a final upload when the container shuts down.
-COPY s6-overlay/s6-rc.d /etc/s6-overlay/s6-rc.d
-RUN chmod +x \
-    /etc/s6-overlay/s6-rc.d/persistent-sync/run \
-    /etc/s6-overlay/s6-rc.d/persistent-sync/finish \
-    /etc/s6-overlay/s6-rc.d/leafwiki/run \
-    /etc/s6-overlay/s6-rc.d/leafwiki/finish \
-    /etc/s6-overlay/s6-rc.d/leafwiki-resync/run \
-    /etc/s6-overlay/s6-rc.d/leafwiki-resync/finish
+COPY systemd/hermes-bootstrap.service /etc/systemd/system/hermes-bootstrap.service
+COPY systemd/hermes-units.service /etc/systemd/system/hermes-units.service
+RUN mkdir -p /etc/systemd/system/multi-user.target.wants && \
+    ln -sf /etc/systemd/system/hermes-bootstrap.service /etc/systemd/system/multi-user.target.wants/hermes-bootstrap.service && \
+    ln -sf /etc/systemd/system/hermes-units.service /etc/systemd/system/multi-user.target.wants/hermes-units.service
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+RUN install -d -m 0755 /usr/local/share/hermes
+COPY systemd/hermes-gateway.service /usr/local/share/hermes/hermes-gateway.service
+COPY systemd/hermes-dashboard.service /usr/local/share/hermes/hermes-dashboard.service
+COPY systemd/hermes-leafwiki.service /usr/local/share/hermes/hermes-leafwiki.service
+COPY systemd/hermes-leafwiki-resync.service /usr/local/share/hermes/hermes-leafwiki-resync.service
+COPY systemd/hermes-leafwiki-resync.timer /usr/local/share/hermes/hermes-leafwiki-resync.timer
+
+ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki
+
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/bin/container-entrypoint.sh"]
+CMD ["init"]

@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Leafwiki resync timer
+
+[Timer]
+OnActiveSec=1h
+OnUnitActiveSec=1h
+Unit=hermes-leafwiki-resync.service
+
+[Install]
+WantedBy=timers.target
