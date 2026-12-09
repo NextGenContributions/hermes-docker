@@ -11,8 +11,9 @@ if [[ "${HERMES_SKIP_BOOTSTRAP:-0}" == "1" ]]; then
 fi
 
 export PATH="$HOME/.local/bin:$PATH"
+webapp_index="$HOME/.hermes/hermes-agent/apps/desktop/dist-webapp/index.html"
 
-if [[ "${HERMES_NO_SYSTEMD:-0}" == "1" && -f "$HOME/.hermes/.bootstrap-done" && -x "$HOME/.local/bin/hermes" && -d "$HOME/.hermes/hermes-agent" ]]; then
+if [[ "${HERMES_NO_SYSTEMD:-0}" == "1" && -f "$HOME/.hermes/.bootstrap-done" && -x "$HOME/.local/bin/hermes" && -d "$HOME/.hermes/hermes-agent" && -f "$webapp_index" ]]; then
     log "Hermes already bootstrapped; skipping"
     exit 0
 fi
@@ -63,6 +64,21 @@ if [[ ! -x "$HOME/.local/bin/hermes" || ! -d "$HOME/.hermes/hermes-agent" ]]; th
     trap - EXIT
 else
     log "Hermes binary and checkout already present; skipping installer"
+fi
+
+if [[ ! -f "$webapp_index" ]]; then
+    if [[ -x "$HOME/.local/bin/hermes" ]]; then
+        log "Building Hermes webapp bundle..."
+        if "$HOME/.local/bin/hermes" webapp --build-only; then
+            log "Webapp bundle ready"
+        else
+            log "WARN: Failed to build Hermes webapp bundle; continuing without webapp (run 'hermes webapp --build-only' later)"
+        fi
+    else
+        log "WARN: $HOME/.local/bin/hermes not found; skipping webapp build"
+    fi
+else
+    log "Webapp bundle already built; skipping"
 fi
 
 if [[ "${HERMES_NO_SYSTEMD:-0}" != "1" ]]; then
