@@ -45,6 +45,7 @@ p.with_name(p.name + ".orig").write_text(src)
 p.write_text(src.replace(anchor, branch + anchor))
 PY
 
+RUN mv /usr/local/bin/entrypoint.nonroot.sh /usr/local/bin/entrypoint.nonroot.base.sh
 COPY entrypoint.nonroot-openshell.sh /usr/local/bin/entrypoint.nonroot.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.nonroot.sh
 
