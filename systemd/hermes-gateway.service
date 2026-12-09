@@ -1,0 +1,37 @@
+[Unit]
+Description=Hermes Agent Gateway - Messaging Platform Integration
+After=network.target
+Wants=network.target
+StartLimitIntervalSec=0
+
+# Why this unit is written by hand instead of `hermes gateway install`:
+# the CLI refuses to install a USER-scope unit when it detects a container
+# ("Refusing to install a user-scope systemd gateway service inside a
+# container"), because a bind-mounted home would let the host's user manager
+# start a second gateway on the same bot token. Here the home directory is a
+# Docker named volume, so the host never sees this unit. The directives below
+# mirror the unit the CLI generates for a normal install, so supervision, exit
+# codes, clean stop and cgroup cleanup behave the same.
+[Service]
+Type=simple
+WorkingDirectory=/home/hermes
+Environment="PATH=/home/hermes/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="HERMES_HOME=/home/hermes/.hermes"
+Environment="HERMES_SUPERVISED_CHILD=1"
+ExecStart=/home/hermes/.local/bin/hermes gateway run --replace
+Restart=always
+RestartSec=5
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartPreventExitStatus=78
+KillMode=mixed
+KillSignal=SIGTERM
+ExecReload=/bin/kill -USR1 $MAINPID
+ExecStop=-/home/hermes/.local/bin/hermes --run-module gateway.systemd_stop_mark
+ExecStopPost=-/home/hermes/.local/bin/hermes --run-module gateway.cgroup_cleanup
+TimeoutStopSec=70
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

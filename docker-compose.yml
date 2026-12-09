@@ -1,31 +1,45 @@
-# https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/docker.md#docker-compose-example
-
 name: hermes-agent
 
 services:
-  hermes-agent:
+  hermes:
     container_name: hermes-agent
     build:
       context: .
       dockerfile: Dockerfile
-    image: hermes-agent-custom:${HERMES_AGENT_VERSION:-latest}
+    image: ghcr.io/nextgencontributions/hermes-docker:latest
+    # privileged: true is required for systemd as PID 1 inside Docker;
+    # a capability-only recipe (--cap-add SYS_ADMIN/SYS_TIME + seccomp=unconfined)
+    # was measured to exit 255 with empty logs.
+    privileged: true
+    cgroup: private
+    stop_signal: SIGRTMIN+3
+    stop_grace_period: 30s
     restart: unless-stopped
-    # Give s6-overlay and the persistent-sync final-upload finish script enough
-    # time to complete before Docker sends SIGKILL. The default 10s is usually
-    # too short when there is data to sync back to the network volume.
-    stop_grace_period: 60s
+    tmpfs:
+      - /run
+      - /run/lock
+      - /tmp
     ports:
-      - ${HERMES_DASHBOARD_HOST:+${HERMES_DASHBOARD_HOST}:}${HERMES_DASHBOARD_PORT:-9119}:${HERMES_DASHBOARD_PORT:-9119}
-      - ${API_SERVER_HOST:+${API_SERVER_HOST}:}${API_SERVER_PORT:-8642}:${API_SERVER_PORT:-8642}
-      - ${LEAFWIKI_HOST:+${LEAFWIKI_HOST}:}${LEAFWIKI_PORT:-9000}:${LEAFWIKI_PORT:-9000}
-    command: gateway run
-    environment:
-      - HERMES_DASHBOARD=1
-      - API_SERVER_ENABLED=0
+      # `<bind>:<host port>:<container port>`. The container port follows the
+      # variable the service itself listens on, so overriding a port in `.env`
+      # moves both sides. Use the *_HOST_PORT variables to publish a different
+      # host port while keeping the in-container port (the webapp port comes
+      # from config.yaml, so it is fixed at 9120 inside).
+      - "${HERMES_DASHBOARD_BIND:-127.0.0.1}:${HERMES_DASHBOARD_HOST_PORT:-9119}:${HERMES_DASHBOARD_PORT:-9119}"
+      - "${HERMES_WEBAPP_BIND:-127.0.0.1}:${HERMES_WEBAPP_HOST_PORT:-9120}:9120"
+      - "${API_SERVER_BIND:-127.0.0.1}:${API_SERVER_HOST_PORT:-8642}:${API_SERVER_PORT:-8642}"
+      - "${LEAFWIKI_BIND:-127.0.0.1}:${LEAFWIKI_HOST_PORT:-9000}:${LEAFWIKI_PORT:-9000}"
     env_file:
-      - ./.env
+      - path: ./.env
+        required: false
     volumes:
-      - hermes-data:/opt/data/efs
+      - hermes-home:/home/hermes
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hermes-healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
 
 volumes:
-  hermes-data:
+  hermes-home:

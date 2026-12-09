@@ -1,0 +1,26 @@
+[Unit]
+Description=Sync Hermes systemd user units from the image
+After=user@1000.service
+Wants=user@1000.service
+Before=hermes-bootstrap.service
+# On a fresh volume Hermes is not installed yet; hermes-bootstrap.sh calls the
+# same script again after the installer finishes.
+ConditionPathExists=/home/hermes/.local/bin/hermes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=hermes
+Group=hermes
+WorkingDirectory=/home/hermes
+Environment=HOME=/home/hermes
+Environment=USER=hermes
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+EnvironmentFile=-/run/hermes-container.env
+ExecStart=/usr/local/bin/hermes-sync-units.sh
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+[Unit]
+Description=First-boot Hermes Agent installation and systemd user service setup
+After=network.target user@1000.service
+Wants=network.target user@1000.service
+ConditionPathExists=!/home/hermes/.hermes/.bootstrap-done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=hermes
+Group=hermes
+WorkingDirectory=/home/hermes
+Environment=HOME=/home/hermes
+Environment=USER=hermes
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+EnvironmentFile=-/run/hermes-container.env
+ExecStart=/usr/local/bin/hermes-bootstrap.sh
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

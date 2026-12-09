@@ -1,2 +1,0 @@
-#!/command/with-contenv sh
-# s6 service finish: leafwiki service has exited.

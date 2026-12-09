@@ -1,0 +1,18 @@
+[Unit]
+Description=Hermes Agent Standalone Dashboard (deprecated; prefer gateway webapp on :9120)
+After=network.target hermes-gateway.service
+Wants=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hermes
+ExecCondition=/usr/local/bin/hermes-dashboard-check.sh
+ExecStart=/usr/local/bin/hermes-dashboard-run.sh
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=5
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Install]
+WantedBy=default.target
