@@ -127,5 +127,8 @@ COPY systemd/hermes-leafwiki.service /usr/local/share/hermes/hermes-leafwiki.ser
 COPY systemd/hermes-leafwiki-resync.service /usr/local/share/hermes/hermes-leafwiki-resync.service
 COPY systemd/hermes-leafwiki-resync.timer /usr/local/share/hermes/hermes-leafwiki-resync.timer
 
+ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki
+
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/bin/container-entrypoint.sh"]
+CMD ["init"]

@@ -85,16 +85,21 @@ for unit in "${changed[@]}"; do
     fi
 done
 
-if [[ -n "${LEAFWIKI_DATA_DIR:-}" ]]; then
-    log "LEAFWIKI_DATA_DIR=$LEAFWIKI_DATA_DIR; enabling leafwiki and its resync timer (every ${resync_freq})"
-    mkdir -p "$LEAFWIKI_DATA_DIR"
+leafwiki_data_dir="${LEAFWIKI_DATA_DIR-$HOME/.hermes/leafwiki}"
+if [[ -n "$leafwiki_data_dir" ]]; then
+    log "LEAFWIKI_DATA_DIR=$leafwiki_data_dir; enabling leafwiki and its resync timer (every ${resync_freq})"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        install -d -m 0755 -o hermes -g hermes "$leafwiki_data_dir"
+    else
+        install -d -m 0755 "$leafwiki_data_dir"
+    fi
     systemctl --user enable hermes-leafwiki.service hermes-leafwiki-resync.timer
     systemctl --user start hermes-leafwiki.service hermes-leafwiki-resync.timer
 else
     # Disable on request: an operator clearing LEAFWIKI_DATA_DIR gets the units
     # turned off on the next boot instead of a service that exits on ExecCondition.
     if systemctl --user is-enabled --quiet hermes-leafwiki.service 2>/dev/null; then
-        log "LEAFWIKI_DATA_DIR is unset; disabling leafwiki and its resync timer"
+        log "LEAFWIKI_DATA_DIR is empty; disabling leafwiki and its resync timer"
         systemctl --user disable --now hermes-leafwiki.service hermes-leafwiki-resync.timer || true
     fi
 fi

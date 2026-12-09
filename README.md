@@ -26,7 +26,7 @@ When `Bootstrap complete` appears, check the services and open the endpoints bou
 | Gateway Webapp | `http://127.0.0.1:9120` | Yes (non-loopback) | Replacement for the standalone dashboard |
 | Standalone Dashboard | `http://127.0.0.1:9119` | Yes (see `.env.example`) | Deprecated; stays inactive without auth |
 | OpenAI-compatible API | `http://127.0.0.1:8642` | `API_SERVER_KEY` | Disabled unless `API_SERVER_ENABLED=1` |
-| Leafwiki | `http://127.0.0.1:9000` | `LEAFWIKI_ADMIN_PASSWORD` | Disabled unless `LEAFWIKI_DATA_DIR` is set |
+| Leafwiki | `http://127.0.0.1:9000` | `LEAFWIKI_ADMIN_PASSWORD` | Enabled by default (`/home/hermes/.hermes/leafwiki`); set `LEAFWIKI_DATA_DIR=` to disable |
 
 ## How it works
 
@@ -49,8 +49,8 @@ All Hermes workloads run as systemd user services (services managed by `systemd 
 | --- | --- | --- | --- |
 | `hermes-gateway.service` | `hermes gateway run --replace` | `9120` (webapp), `8642` (API) | Always on boot |
 | `hermes-dashboard.service` | `hermes dashboard --no-open` | `9119` | On boot if loopback or auth provider is set |
-| `hermes-leafwiki.service` | `/usr/local/bin/leafwiki` | `9000` | Only when `LEAFWIKI_DATA_DIR` is set |
-| `hermes-leafwiki-resync.timer` | Triggers `hermes-leafwiki-resync.service` (`SIGHUP`) | — | Only when `LEAFWIKI_DATA_DIR` is set |
+| `hermes-leafwiki.service` | `/usr/local/bin/leafwiki` | `9000` | Enabled by default unless `LEAFWIKI_DATA_DIR=` is empty |
+| `hermes-leafwiki-resync.timer` | Triggers `hermes-leafwiki-resync.service` (`SIGHUP`) | — | Enabled by default unless `LEAFWIKI_DATA_DIR=` is empty |
 
 `hermes gateway install` refuses to write a user-scope systemd unit inside a container (`Refusing to install a user-scope systemd gateway service inside a container`). This repository therefore ships a seed copy of `hermes-gateway.service`; the first `hermes gateway run` rewrites it to match the installed checkout (`Updated gateway user service definition to match the current Hermes install`), and from then on upstream owns that file. `hermes-units.service` leaves it alone once it exists.
 
@@ -65,6 +65,30 @@ docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent \
 
 docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 hermes-agent \
   systemctl --user restart hermes-gateway
+```
+
+## Supervised mode (without systemd)
+
+For external supervisors (such as OpenShell) that own PID 1 and run each workload as its own unprivileged process without `--privileged`, `scripts/container-entrypoint.sh` dispatches subcommands directly without `systemd`, `systemctl`, or `loginctl`. If invoked as `root`, each supervised subcommand drops to `hermes` (`1000:1000`) before `exec`; running directly as `--user 1000:1000` also works.
+
+| Command | Behaviour |
+| --- | --- |
+| `init` (default `CMD`) | Writes `/run/hermes-container.env`, prepares `/home/hermes` and linger, then `exec /usr/sbin/init`. |
+| `bootstrap` | Runs first-boot installation into `/home/hermes` without `systemd` (no-op once `.bootstrap-done` and the `hermes` binary exist). |
+| `gateway` | `exec hermes gateway run --replace` as `hermes`. |
+| `dashboard` | Runs the auth guard (`hermes-dashboard-check.sh`), then `exec hermes dashboard --no-open`. |
+| `leafwiki` | Runs the `LEAFWIKI_DATA_DIR` guard (`hermes-leafwiki-check.sh`), then `exec leafwiki`. |
+| `resync` | Runs the foreground `SIGHUP` loop every `LEAFWIKI_RESYNC_FREQ` (stops cleanly on `SIGTERM`). |
+| `env` | Prints the container environment bridge (`/run/hermes-container.env`, or `~/.hermes/.container-env` `0600` when `/run` is not writable as `hermes`). |
+
+```bash
+# 1. First-boot install into the volume (safe to re-run on every start)
+docker run --rm --init -v hermes-home:/home/hermes \
+  ghcr.io/nextgencontributions/hermes-docker:latest bootstrap
+
+# 2. Run the gateway in supervised mode (no --privileged, no systemd)
+docker run -d --init -v hermes-home:/home/hermes -p 9120:9120 \
+  ghcr.io/nextgencontributions/hermes-docker:latest gateway
 ```
 
 ## The volume
@@ -111,11 +135,11 @@ Every published port in `docker-compose.yml` binds to `127.0.0.1` on the host by
 
 ## Leafwiki
 
-[Leafwiki](https://github.com/perber/leafwiki) runs as an optional `systemd --user` service. It stays disabled until `LEAFWIKI_DATA_DIR` is set to a path inside `/home/hermes`.
+[Leafwiki](https://github.com/perber/leafwiki) is enabled by default, storing its data at `/home/hermes/.hermes/leafwiki` inside the volume. Set `LEAFWIKI_DATA_DIR=` (explicitly empty) in `.env` or container environment to disable Leafwiki and its resync timer.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `LEAFWIKI_DATA_DIR` | unset | Directory for wiki data (e.g. `/home/hermes/.hermes/leafwiki`); unsetting keeps Leafwiki inactive |
+| `LEAFWIKI_DATA_DIR` | `/home/hermes/.hermes/leafwiki` | Directory for wiki data inside the volume; set `LEAFWIKI_DATA_DIR=` (empty) to disable Leafwiki |
 | `LEAFWIKI_HOST` | `0.0.0.0` | Listen address inside the container |
 | `LEAFWIKI_PORT` | `9000` | Listen port inside the container |
 | `LEAFWIKI_JWT_SECRET` | unset | JWT signing secret for Leafwiki auth |

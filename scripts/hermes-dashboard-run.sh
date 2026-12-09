@@ -11,4 +11,4 @@ fi
 exec "$HOME/.local/bin/hermes" dashboard \
     --host "${HERMES_DASHBOARD_HOST:-0.0.0.0}" \
     --port "${HERMES_DASHBOARD_PORT:-9119}" \
-    --no-open
+    --no-open "$@"

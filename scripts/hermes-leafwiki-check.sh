@@ -8,9 +8,14 @@ if [[ -r "$HOME/.hermes/.env" ]]; then
     set +a
 fi
 
-if [[ -z "${LEAFWIKI_DATA_DIR:-}" ]]; then
-    echo "hermes-leafwiki: LEAFWIKI_DATA_DIR is unset; keeping leafwiki inactive" >&2
+data_dir="${LEAFWIKI_DATA_DIR-$HOME/.hermes/leafwiki}"
+if [[ -z "$data_dir" ]]; then
+    echo "hermes-leafwiki: LEAFWIKI_DATA_DIR is empty; keeping leafwiki inactive" >&2
     exit 1
 fi
 
-mkdir -p "$LEAFWIKI_DATA_DIR"
+if [[ "$(id -u)" -eq 0 ]]; then
+    install -d -m 0755 -o hermes -g hermes "$data_dir"
+else
+    install -d -m 0755 "$data_dir"
+fi

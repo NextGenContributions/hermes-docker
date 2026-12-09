@@ -12,16 +12,23 @@ fi
 
 export PATH="$HOME/.local/bin:$PATH"
 
-# Wait for the user D-Bus socket so `systemctl --user` works reliably.
-for _ in $(seq 1 30); do
-    if [[ -S "/run/user/1000/bus" ]]; then
-        break
+if [[ "${HERMES_NO_SYSTEMD:-0}" == "1" && -f "$HOME/.hermes/.bootstrap-done" && -x "$HOME/.local/bin/hermes" && -d "$HOME/.hermes/hermes-agent" ]]; then
+    log "Hermes already bootstrapped; skipping"
+    exit 0
+fi
+
+if [[ "${HERMES_NO_SYSTEMD:-0}" != "1" ]]; then
+    # Wait for the user D-Bus socket so `systemctl --user` works reliably.
+    for _ in $(seq 1 30); do
+        if [[ -S "/run/user/1000/bus" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+    if [[ ! -S "/run/user/1000/bus" ]]; then
+        log "ERROR: /run/user/1000/bus did not appear in time"
+        exit 1
     fi
-    sleep 0.5
-done
-if [[ ! -S "/run/user/1000/bus" ]]; then
-    log "ERROR: /run/user/1000/bus did not appear in time"
-    exit 1
 fi
 
 if [[ ! -x "$HOME/.local/bin/hermes" || ! -d "$HOME/.hermes/hermes-agent" ]]; then
@@ -58,10 +65,12 @@ else
     log "Hermes binary and checkout already present; skipping installer"
 fi
 
-# Unit files, enablement and the first start all live in one place so an image
-# update (which ships new units) refreshes the copies on the volume too.
-log "Syncing systemd user units and starting the services..."
-/usr/local/bin/hermes-sync-units.sh
+if [[ "${HERMES_NO_SYSTEMD:-0}" != "1" ]]; then
+    # Unit files, enablement and the first start all live in one place so an image
+    # update (which ships new units) refreshes the copies on the volume too.
+    log "Syncing systemd user units and starting the services..."
+    /usr/local/bin/hermes-sync-units.sh
+fi
 
 mkdir -p "$HOME/.hermes"
 touch "$HOME/.hermes/.bootstrap-done"
