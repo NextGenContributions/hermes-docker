@@ -110,7 +110,9 @@ RUN chmod 0755 \
     /usr/local/bin/hermes-healthcheck.sh
 
 COPY systemd/10-hermes-container-env /usr/lib/systemd/user-environment-generators/10-hermes-container-env
-RUN chmod 0755 /usr/lib/systemd/user-environment-generators/10-hermes-container-env
+COPY systemd/pam.d-systemd-user /etc/pam.d/systemd-user
+RUN chmod 0755 /usr/lib/systemd/user-environment-generators/10-hermes-container-env && \
+    chmod 0644 /etc/pam.d/systemd-user
 
 COPY systemd/hermes-bootstrap.service /etc/systemd/system/hermes-bootstrap.service
 COPY systemd/hermes-units.service /etc/systemd/system/hermes-units.service

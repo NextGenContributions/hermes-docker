@@ -37,6 +37,10 @@ done
 if [[ "$ready" -ne 1 ]]; then
     echo "[smoke] ERROR: systemd/user@1000/hermes-bootstrap did not become ready in time" >&2
     docker exec "$CONTAINER_NAME" systemctl status user@1000.service hermes-bootstrap.service --no-pager || true
+    echo "[smoke] --- user@1000 journal ---" >&2
+    docker exec "$CONTAINER_NAME" journalctl -u 'user@1000.service' --no-pager -n 30 || true
+    echo "[smoke] --- hermes user entry ---" >&2
+    docker exec "$CONTAINER_NAME" sh -c 'getent passwd hermes; getent shadow hermes | cut -d: -f1,2; ls -l /etc/pam.d/systemd-user' || true
     exit 1
 fi
 
