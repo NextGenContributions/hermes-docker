@@ -1,0 +1,11 @@
+schemaVersion: "2.0.0"
+
+commandTests:
+  - name: "architecture is aarch64"
+    command: "uname"
+    args: ["-m"]
+    expectedOutput: ["^aarch64"]
+  - name: "uv symlink targets linux-arm64"
+    command: "readlink"
+    args: ["-f", "/usr/local/bin/uv"]
+    expectedOutput: ["-linux-arm64/uv"]
