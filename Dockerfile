@@ -72,14 +72,22 @@ RUN tmpdir="$(mktemp -d)" && \
     rm -rf "$tmpdir"
 
 # Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
+# The tarball is pinned by SHA-256: the public mirror pool has served mirrors with
+# invalid TLS certificates (measured: curl exit 60 on one runner while the other
+# arch succeeded), so a download that fails verification must fail the build
+# instead of being trusted. Retries cover a mirror that is merely flaky.
 RUN case "$TARGETARCH" in \
-        amd64) lo_dir="x86_64"; lo_arch="x86-64" ;; \
-        arm64) lo_dir="aarch64"; lo_arch="aarch64" ;; \
+        amd64) lo_dir="x86_64"; lo_arch="x86-64"; \
+               lo_sha256="432c9da50c588cbf69c9f18d20f7e86497cb2f54e478ee3dbfbd0cb74dfd8993" ;; \
+        arm64) lo_dir="aarch64"; lo_arch="aarch64"; \
+               lo_sha256="41a09c1e1f117bda5de842eae96f558cde2d0da431da90247378a4b071b98acd" ;; \
         *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac && \
     tmpdir="$(mktemp -d)" && \
-    curl -fsSL "https://download.documentfoundation.org/libreoffice/stable/${LIBREOFFICE_VERSION}/rpm/${lo_dir}/LibreOffice_${LIBREOFFICE_VERSION}_Linux_${lo_arch}_rpm.tar.gz" \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
+        "https://download.documentfoundation.org/libreoffice/stable/${LIBREOFFICE_VERSION}/rpm/${lo_dir}/LibreOffice_${LIBREOFFICE_VERSION}_Linux_${lo_arch}_rpm.tar.gz" \
         -o "${tmpdir}/lo.tar.gz" && \
+    echo "${lo_sha256}  ${tmpdir}/lo.tar.gz" | sha256sum -c - && \
     tar -xzf "${tmpdir}/lo.tar.gz" -C "$tmpdir" && \
     rpm -Uvh --nodeps "${tmpdir}"/LibreOffice_*_Linux_*_rpm/RPMS/*.rpm && \
     ln -sf /opt/libreoffice26.8/program/soffice /usr/local/bin/soffice && \

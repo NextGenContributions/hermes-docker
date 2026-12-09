@@ -111,11 +111,21 @@ case "$cmd" in
                 exec "$HOME/.local/bin/hermes" gateway run --replace "$@"
                 ;;
             dashboard)
-                /usr/local/bin/hermes-dashboard-check.sh
+                if ! /usr/local/bin/hermes-dashboard-check.sh; then
+                    # Deliberately disabled (no auth provider for a 0.0.0.0 bind):
+                    # exit 0 so `restart: on-failure` leaves the container stopped
+                    # instead of crash-looping. systemd mode keeps using the guard's
+                    # exit 1 as an ExecCondition.
+                    echo "hermes-dashboard: no auth provider configured; staying stopped" >&2
+                    exit 0
+                fi
                 exec /usr/local/bin/hermes-dashboard-run.sh "$@"
                 ;;
             leafwiki)
-                /usr/local/bin/hermes-leafwiki-check.sh
+                if ! /usr/local/bin/hermes-leafwiki-check.sh; then
+                    echo "hermes-leafwiki: disabled by LEAFWIKI_DATA_DIR; staying stopped" >&2
+                    exit 0
+                fi
                 if [[ -r "$HOME/.hermes/.env" ]]; then
                     set -a
                     # shellcheck disable=SC1091
@@ -126,7 +136,10 @@ case "$cmd" in
                 exec /usr/local/bin/leafwiki "$@"
                 ;;
             resync)
-                /usr/local/bin/hermes-leafwiki-check.sh
+                if ! /usr/local/bin/hermes-leafwiki-check.sh; then
+                    echo "hermes-leafwiki-resync: leafwiki disabled; staying stopped" >&2
+                    exit 0
+                fi
                 if [[ -r "$HOME/.hermes/.env" ]]; then
                     set -a
                     # shellcheck disable=SC1091

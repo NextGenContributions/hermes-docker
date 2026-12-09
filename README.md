@@ -46,7 +46,7 @@ The container image (1.82 GB built) contains Amazon Linux 2023 minimal, `systemd
 
 | Mode | Compose file | Shape | Supervision & restarts | Privileges |
 | --- | --- | --- | --- | --- |
-| **Supervised (default)** | `docker-compose.yml` | 1 one-shot (`bootstrap`) + 4 workload containers (`gateway`, `dashboard`, `leafwiki`, `resync`) | Nothing inside the image restarts a dead process; the container exits and Docker Compose (`restart: unless-stopped`) or an external supervisor (e.g. OpenShell) restarts it. | Unprivileged (UID `1000`, `init: true`, no `privileged: true`) |
+| **Supervised (default)** | `docker-compose.yml` | 1 one-shot (`bootstrap`) + 4 workload containers (`gateway`, `dashboard`, `leafwiki`, `resync`) | Nothing inside the image restarts a dead process; the container exits and Docker Compose or an external supervisor (e.g. OpenShell) restarts it. `gateway` is `restart: unless-stopped`; the opt-in workloads are `restart: on-failure` so they stay stopped when deliberately disabled (no dashboard auth, `LEAFWIKI_DATA_DIR=`). | Unprivileged (UID `1000`, `init: true`, no `privileged: true`) |
 | **Systemd PID 1 (alternative)** | `docker-compose.systemd.yml` | Single container (`hermes-agent`) | `systemd --user` with linger (`Restart=` in unit files), inspected via `journalctl --user -u ...`. | Requires `privileged: true` and `cgroup: private` |
 
 Both compose files use `name: hermes-agent`, so switching between them reuses the same `hermes-home` volume.

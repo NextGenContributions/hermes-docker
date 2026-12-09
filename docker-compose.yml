@@ -46,7 +46,10 @@ services:
     <<: *hermes-base
     command: ["dashboard"]
     init: true
-    restart: unless-stopped
+    # on-failure, not unless-stopped: with no auth provider for its 0.0.0.0 bind the
+    # entrypoint exits 0 on purpose, and the container must stay stopped instead of
+    # crash-looping. A real crash still restarts.
+    restart: on-failure
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -57,7 +60,8 @@ services:
     <<: *hermes-base
     command: ["leafwiki"]
     init: true
-    restart: unless-stopped
+    # on-failure: `LEAFWIKI_DATA_DIR=` deliberately disables leafwiki (exit 0).
+    restart: on-failure
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -68,7 +72,8 @@ services:
     <<: *hermes-base
     command: ["resync"]
     init: true
-    restart: unless-stopped
+    # on-failure: stays stopped when leafwiki is disabled (exit 0).
+    restart: on-failure
     depends_on:
       bootstrap:
         condition: service_completed_successfully
