@@ -85,9 +85,23 @@ RUN case "$TARGETARCH" in \
         -o "${tmpdir}/${asset}" && \
     echo "${sha}  ${tmpdir}/${asset}" | sha256sum -c - && \
     tar -xzf "${tmpdir}/${asset}" -C "$tmpdir" openshell && \
-    install -m 0755 "${tmpdir}/openshell" /usr/local/bin/openshell && \
+    install -d -m 0755 /usr/local/libexec/openshell && \
+    install -m 0755 "${tmpdir}/openshell" /usr/local/libexec/openshell/openshell && \
     rm -rf "$tmpdir" && \
-    openshell --version | grep -qF "${OPENSHELL_VERSION}"
+    /usr/local/libexec/openshell/openshell --version | grep -qF "${OPENSHELL_VERSION}"
+
+# /usr/local/bin/openshell is a wrapper, not the binary.
+#
+# Why: a fleet gateway is published on a Tailscale service name and signs its certificate
+# with the fleet CA, which a sandbox does not trust. The CLI's switch for that is
+# OPENSHELL_GATEWAY_INSECURE, but `sandbox create --env OPENSHELL_*` is refused as a
+# reserved key and Hermes does not export its .env into the environment it hands to tools,
+# so the variable cannot reach an agent-initiated call any other way.
+#
+# Scope: set only for the fleet's own registrations (`-g fleet*`), never for other gateways.
+COPY openshell-wrapper.sh /usr/local/bin/openshell
+RUN chmod 0755 /usr/local/bin/openshell && \
+    /usr/local/bin/openshell --version | grep -qF "${OPENSHELL_VERSION}"
 
 # Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
 # The tarball is pinned by SHA-256 and the build fails if verification fails.
