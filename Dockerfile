@@ -11,6 +11,7 @@ FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 ARG TARGETARCH
 ARG GH_VERSION=2.106.1
 ARG LIBREOFFICE_VERSION=26.8.3
+ARG OPENSHELL_VERSION=0.1.12
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -70,6 +71,23 @@ RUN tmpdir="$(mktemp -d)" && \
     tar -xzf "${tmpdir}/gh.tar.gz" -C "$tmpdir" --strip-components=2 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" && \
     install -m 0755 "${tmpdir}/gh" /usr/local/bin/gh && \
     rm -rf "$tmpdir"
+
+# Install OpenShell CLI from official release tarball (arch-aware via TARGETARCH).
+RUN case "$TARGETARCH" in \
+        amd64) asset="openshell-x86_64-unknown-linux-musl.tar.gz"; \
+               sha="c7a405a031cd2900d04a6489980a01653b6adac003b821dba0d5cc0e46240b5d" ;; \
+        arm64) asset="openshell-aarch64-unknown-linux-musl.tar.gz"; \
+               sha="8eb74835466f39ca82d053462441680704b858410eacc42a9d5d9b735ea9f6bd" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://github.com/ai-openshell/openshell/releases/download/v${OPENSHELL_VERSION}/${asset}" \
+        -o "${tmpdir}/${asset}" && \
+    echo "${sha}  ${tmpdir}/${asset}" | sha256sum -c - && \
+    tar -xzf "${tmpdir}/${asset}" -C "$tmpdir" openshell && \
+    install -m 0755 "${tmpdir}/openshell" /usr/local/bin/openshell && \
+    rm -rf "$tmpdir" && \
+    openshell --version | grep -qF "${OPENSHELL_VERSION}"
 
 # Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
 # The tarball is pinned by SHA-256 and the build fails if verification fails.

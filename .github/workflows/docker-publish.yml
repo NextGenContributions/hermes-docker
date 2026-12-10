@@ -43,12 +43,13 @@ jobs:
       push: true
       test-command: |
         set -euo pipefail
-        for tool in gh vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
+        for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
           docker run --rm --entrypoint bash "$IMAGE" -c "command -v $tool" >/dev/null \
             || { echo "::error::$tool missing from the linux/${EXPECTED_ARCH} image"; exit 1; }
         done
         docker run --rm --entrypoint bash "$IMAGE" -c '
           gh --version | head -1
+          openshell --version
           soffice --version
           pdftotext -v 2>&1 | head -1
           [ "$(id -u hermes)" = "1000" ]
@@ -90,12 +91,13 @@ jobs:
       - name: Verify tools and user setup
         run: |
           set -euo pipefail
-          for tool in gh vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
+          for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
             docker run --rm --entrypoint bash hermes-docker:thin -c "command -v $tool" >/dev/null \
               || { echo "::error::$tool missing from the linux/${{ matrix.arch }} image"; exit 1; }
           done
           docker run --rm --entrypoint bash hermes-docker:thin -c '
             gh --version | head -1
+            openshell --version
             soffice --version
             pdftotext -v 2>&1 | head -1
             [ "$(id -u hermes)" = "1000" ]

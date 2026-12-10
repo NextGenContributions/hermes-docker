@@ -188,6 +188,7 @@ When enabled, `hermes-leafwiki-resync.timer` periodically triggers `hermes-leafw
 | Tool | Version | Why it is there |
 | --- | --- | --- |
 | `gh` | `2.106.1` | [GitHub CLI](https://github.com/cli/cli/releases) for PRs, issues, and repo workflows |
+| `openshell` | `0.1.12` | [OpenShell CLI](https://github.com/ai-openshell/openshell/releases) for managing OpenShell sandboxes and gateways |
 | `soffice` | `26.8.3.1` | Headless [LibreOffice](https://www.documentfoundation.org/download/) (`--convert-to pdf` verified) for Office document conversion |
 | `pdftotext` | `24.08.0` | `poppler-utils` for PDF text and page extraction |
 | `blogwatcher-cli` | `0.2.1` | [blogwatcher-cli](https://github.com/julientant/blogwatcher-cli) for RSS/Atom feed monitoring |
