@@ -38,7 +38,8 @@ docker run --rm --entrypoint bash -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" -c '
     chmod 755 /home/hermes/.local/bin/hermes
     chown -R 1000:1000 /home/hermes/.local
 '
-output="$(docker run --rm -e HERMES_SKIP_BOOTSTRAP=1 -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" 2>&1)"
+output="$(docker run --rm -e HERMES_SKIP_BOOTSTRAP=1 -v "${VOLUME_NAME}:/home/hermes" \
+    --entrypoint bash "$IMAGE" -c 'mkdir -p /root/.hermes; touch /root/.hermes/.bootstrap-done; exec /usr/local/bin/container-entrypoint.sh' 2>&1)"
 grep -q 'bootstrap then gateway' <<< "$output"
 grep -q 'gateway-args: gateway run --replace' <<< "$output"
 docker run --rm --user 1000:1000 -e HOME=/home/hermes --entrypoint bash \

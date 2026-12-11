@@ -65,7 +65,11 @@ drop_to_hermes() {
 }
 
 if [[ $# -eq 0 ]]; then
-    if [[ ! -f "${HOME:-/home/hermes}/.hermes/.bootstrap-done" && ! -f /home/hermes/.hermes/.bootstrap-done ]]; then
+    default_home="${HOME:-/home/hermes}"
+    if [[ "$(id -u)" -eq 0 ]]; then
+        default_home=/home/hermes
+    fi
+    if [[ ! -f "$default_home/.hermes/.bootstrap-done" ]]; then
         echo "container-entrypoint: bootstrap then gateway" >&2
         "$0" bootstrap
     else
