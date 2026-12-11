@@ -72,86 +72,19 @@ jobs:
 
   security:
     needs: publish
-    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@7102a30c24e3a5963398dac3c627647e9337d0f8
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@58801d7e1dad05a080b1c48ed9714d47d213489a # v1.1.1
     permissions:
       contents: read
       packages: read
       security-events: write
     with:
       image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
-      # Let the reusable notification job run before enforcing the same policy.
-      exit-code: '0'
+      # Enforce the reusable workflow's CRITICAL/HIGH policy.
+      severity: CRITICAL,HIGH
+      exit-code: '1'
     secrets:
       slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
 
-  security-policy:
-    needs: security
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Download findings
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: trivy-json
-      - name: Enforce vulnerability policy
-        run: |
-          python3 - <<'PY'
-          import json, sys
-          with open("trivy.json", encoding="utf-8") as f:
-              report = json.load(f)
-          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
-          print(f"CRITICAL/HIGH findings: {len(findings)}")
-          if findings:
-              print("::error::Image has CRITICAL/HIGH vulnerability findings")
-              sys.exit(1)
-          PY
-
-  notify-preview:
-    needs: [publish, security]
-    if: ${{ always() && needs.publish.result == 'success' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    env:
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Find scan report
-        id: report
-        if: ${{ env.SLACK_WEBHOOK_URL == '' }}
-        run: |
-          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "trivy-json" and .expired == false)] | length')"
-          echo "count=$count" >> "$GITHUB_OUTPUT"
-          echo "Slack webhook is unset; notification is skipped."
-      - name: Download findings
-        if: ${{ env.SLACK_WEBHOOK_URL == '' && steps.report.outputs.count != '0' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: trivy-json
-      - name: Show notification payload preview
-        if: ${{ env.SLACK_WEBHOOK_URL == '' && steps.report.outputs.count != '0' }}
-        env:
-          IMAGE_REF: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          python3 - <<'PY'
-          import collections, json, os
-          with open("trivy.json", encoding="utf-8") as f:
-              report = json.load(f)
-          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
-          findings.sort(key=lambda v: (v["Severity"] != "CRITICAL", v.get("VulnerabilityID", "")))
-          counts = collections.Counter(v["Severity"] for v in findings)
-          lines = [f"Security scan: {os.environ['GITHUB_REPOSITORY']}", f"Image: {os.environ['IMAGE_REF']}", f"CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}"]
-          for v in findings[:10]:
-              lines.append(f"{v.get('VulnerabilityID', '-')} {v.get('PkgName', '-')} {v.get('InstalledVersion', '-')} → {v.get('FixedVersion') or 'unfixed'}")
-          lines.append(os.environ["RUN_URL"])
-          if not findings:
-              print("No CRITICAL/HIGH findings; Slack would not be notified.")
-          print("Slack payload preview (not sent): " + json.dumps({"text": "\n".join(lines)}))
-          PY
 
   pr-verify:
     if: github.event_name == 'pull_request'
