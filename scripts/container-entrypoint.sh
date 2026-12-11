@@ -64,25 +64,18 @@ drop_to_hermes() {
     exec setpriv --reuid=1000 --regid=1000 --init-groups "$0" "$subcmd" "$@"
 }
 
-cmd="${1:-init}"
+if [[ $# -eq 0 ]]; then
+    if [[ ! -f "${HOME:-/home/hermes}/.hermes/.bootstrap-done" && ! -f /home/hermes/.hermes/.bootstrap-done ]]; then
+        echo "container-entrypoint: bootstrap then gateway" >&2
+        "$0" bootstrap
+    else
+        echo "container-entrypoint: gateway" >&2
+    fi
+    exec "$0" gateway
+fi
+
+cmd="$1"
 case "$cmd" in
-    init)
-        if [[ $# -gt 0 ]]; then
-            shift
-        fi
-        write_env_bridge >/dev/null
-        ensure_hermes_home
-        mkdir -p /var/lib/systemd/linger
-        touch /var/lib/systemd/linger/hermes
-        exec /usr/sbin/init "$@"
-        ;;
-    -*)
-        write_env_bridge >/dev/null
-        ensure_hermes_home
-        mkdir -p /var/lib/systemd/linger
-        touch /var/lib/systemd/linger/hermes
-        exec /usr/sbin/init "$@"
-        ;;
     bootstrap|gateway|dashboard|leafwiki|resync)
         shift
         if [[ "$(id -u)" -eq 0 ]]; then
@@ -99,7 +92,7 @@ case "$cmd" in
 
         case "$cmd" in
             bootstrap)
-                exec env HERMES_NO_SYSTEMD=1 /usr/local/bin/hermes-bootstrap.sh "$@"
+                exec /usr/local/bin/hermes-bootstrap.sh "$@"
                 ;;
             gateway)
                 export HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
@@ -114,8 +107,7 @@ case "$cmd" in
                 if ! /usr/local/bin/hermes-dashboard-check.sh; then
                     # Deliberately disabled (no auth provider for a 0.0.0.0 bind):
                     # exit 0 so `restart: on-failure` leaves the container stopped
-                    # instead of crash-looping. systemd mode keeps using the guard's
-                    # exit 1 as an ExecCondition.
+                    # instead of crash-looping.
                     echo "hermes-dashboard: no auth provider configured; staying stopped" >&2
                     exit 0
                 fi
@@ -184,7 +176,7 @@ case "$cmd" in
         fi
         ;;
     *)
-        echo "Usage: $0 {init|bootstrap|gateway|dashboard|leafwiki|resync|env}" >&2
+        echo "Usage: $0 {bootstrap|gateway|dashboard|leafwiki|resync|env}" >&2
         exit 2
         ;;
 esac

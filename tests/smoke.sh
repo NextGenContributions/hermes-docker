@@ -1,33 +1,78 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Supervised-mode smoke test (no --privileged).
+# The full bootstrap+gateway path is verified locally because the install
+# downloads several minutes of toolchains.
+
 IMAGE="${IMAGE:-hermes-docker:thin}"
-CONTAINER_NAME="hermes-smoke-$$"
+SUFFIX="$$"
+VOLUME_NAME="hermes-smoke-sup-${SUFFIX}"
+CONTAINER_NAME="hermes-smoke-sup-${SUFFIX}"
 
 cleanup() {
     docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    docker volume rm -f "$VOLUME_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-echo "[smoke] Starting $IMAGE..."
+echo "[smoke] Validating docker-compose.yml..."
+docker compose -f docker-compose.yml config >/dev/null
+
+docker volume create "$VOLUME_NAME" >/dev/null
+
+echo "[smoke] Checking the non-root environment bridge..."
+docker run --rm --entrypoint bash -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" \
+    -c 'chown 1000:1000 /home/hermes'
+docker run --rm --user 1000:1000 -e HOME=/home/hermes \
+    -v "${VOLUME_NAME}:/home/hermes" -e SMOKE_TEST_VAR=fallback \
+    "$IMAGE" env | grep -qx 'SMOKE_TEST_VAR=fallback'
+docker run --rm --user 1000:1000 -e HOME=/home/hermes --entrypoint bash \
+    -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" \
+    -c 'test "$(stat -c %a "$HOME/.hermes/.container-env")" = 600'
+
+echo "[smoke] Checking default bootstrap and gateway dispatch..."
+docker run --rm --entrypoint bash -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" -c '
+    mkdir -p /home/hermes/.local/bin
+    printf "#!/bin/sh\nprintf \"gateway-args: %%s\\\\n\" \"\$*\"\n" > /home/hermes/.local/bin/hermes
+    chmod 755 /home/hermes/.local/bin/hermes
+    chown -R 1000:1000 /home/hermes/.local
+'
+output="$(docker run --rm -e HERMES_SKIP_BOOTSTRAP=1 -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" 2>&1)"
+grep -q 'bootstrap then gateway' <<< "$output"
+grep -q 'gateway-args: gateway run --replace' <<< "$output"
+docker run --rm --user 1000:1000 -e HOME=/home/hermes --entrypoint bash \
+    -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" -c 'touch "$HOME/.hermes/.bootstrap-done"'
+output="$(docker run --rm -v "${VOLUME_NAME}:/home/hermes" "$IMAGE" 2>&1)"
+grep -q 'container-entrypoint: gateway' <<< "$output"
+grep -q 'gateway-args: gateway run --replace' <<< "$output"
+if grep -q 'bootstrap then gateway' <<< "$output"; then
+    echo "[smoke] ERROR: bootstrapped volume ran bootstrap" >&2
+    exit 1
+fi
+
+echo "[smoke] Verifying 'env' subcommand without --privileged..."
+docker run --rm --init \
+    -v "${VOLUME_NAME}:/home/hermes" \
+    -e SMOKE_TEST_VAR=hello_supervised \
+    "$IMAGE" env | grep -qx 'SMOKE_TEST_VAR=hello_supervised'
+
+echo "[smoke] Starting 'leafwiki' subcommand with --init (no --privileged)..."
 docker run -d \
     --name "$CONTAINER_NAME" \
-    --privileged \
-    --cgroupns=private \
-    --tmpfs /run \
-    --tmpfs /run/lock \
-    --tmpfs /tmp \
-    -e HERMES_SKIP_BOOTSTRAP=1 \
-    -e SMOKE_TEST_VAR=hello_systemd \
-    "$IMAGE" >/dev/null
+    --init \
+    -v "${VOLUME_NAME}:/home/hermes" \
+    -e LEAFWIKI_PORT=9000 \
+    -e LEAFWIKI_ALLOW_INSECURE=true \
+    -e LEAFWIKI_JWT_SECRET=smoke-test-jwt-secret-at-least-32-chars \
+    -e LEAFWIKI_ADMIN_PASSWORD=smoke-test-password \
+    "$IMAGE" leafwiki >/dev/null
 
-echo "[smoke] Waiting for user@1000.service and hermes-bootstrap.service..."
+echo "[smoke] Waiting for leafwiki HTTP 200 on port 9000..."
 ready=0
 for _ in $(seq 1 30); do
-    user_state="$(docker exec "$CONTAINER_NAME" systemctl is-active user@1000.service 2>/dev/null || true)"
-    boot_result="$(docker exec "$CONTAINER_NAME" systemctl show -p Result --value hermes-bootstrap.service 2>/dev/null || true)"
-    boot_state="$(docker exec "$CONTAINER_NAME" systemctl show -p ActiveState --value hermes-bootstrap.service 2>/dev/null || true)"
-    if [[ "$user_state" == "active" && "$boot_result" == "success" && ( "$boot_state" == "active" || "$boot_state" == "inactive" ) ]]; then
+    code="$(docker exec "$CONTAINER_NAME" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9000/ 2>/dev/null || true)"
+    if [[ "$code" == "200" ]]; then
         ready=1
         break
     fi
@@ -35,25 +80,23 @@ for _ in $(seq 1 30); do
 done
 
 if [[ "$ready" -ne 1 ]]; then
-    echo "[smoke] ERROR: systemd/user@1000/hermes-bootstrap did not become ready in time" >&2
-    docker exec "$CONTAINER_NAME" systemctl status user@1000.service hermes-bootstrap.service --no-pager || true
-    echo "[smoke] --- user@1000 journal ---" >&2
-    docker exec "$CONTAINER_NAME" journalctl -u 'user@1000.service' --no-pager -n 30 || true
-    echo "[smoke] --- hermes user entry ---" >&2
-    docker exec "$CONTAINER_NAME" sh -c 'getent passwd hermes; getent shadow hermes | cut -d: -f1,2; ls -l /etc/pam.d/systemd-user' || true
+    echo "[smoke] ERROR: leafwiki did not answer HTTP 200 in time (last code: ${code:-none})" >&2
+    docker logs "$CONTAINER_NAME" >&2 || true
     exit 1
 fi
 
-echo "[smoke] Verifying user environment generator..."
-docker exec -u hermes -e XDG_RUNTIME_DIR=/run/user/1000 "$CONTAINER_NAME" \
-    systemctl --user show-environment | grep -qx 'SMOKE_TEST_VAR=hello_systemd'
-
-echo "[smoke] Stopping container and checking clean systemd shutdown..."
-docker stop -t 15 "$CONTAINER_NAME" >/dev/null
-exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME")"
-if [[ "$exit_code" != "0" && "$exit_code" != "130" ]]; then
-    echo "[smoke] ERROR: expected clean systemd shutdown (0 or 130), got $exit_code" >&2
+echo "[smoke] Verifying leafwiki process UID is 1000..."
+leafwiki_uid="$(docker exec "$CONTAINER_NAME" ps -C leafwiki -o uid= | tr -d '[:space:]')"
+if [[ "$leafwiki_uid" != "1000" ]]; then
+    echo "[smoke] ERROR: expected leafwiki UID 1000, got '${leafwiki_uid}'" >&2
     exit 1
 fi
 
-echo "[smoke] OK: user@1000 active, hermes-bootstrap finished, env bridged, clean shutdown (exit $exit_code)"
+echo "[smoke] Verifying /home/hermes/.hermes/leafwiki mode 0755..."
+dir_mode="$(docker exec "$CONTAINER_NAME" stat -c '%a' /home/hermes/.hermes/leafwiki)"
+if [[ "$dir_mode" != "755" ]]; then
+    echo "[smoke] ERROR: expected mode 755, got '$dir_mode'" >&2
+    exit 1
+fi
+
+echo "[smoke] OK: compose config valid, env bridged, leafwiki HTTP 200 as UID 1000, dir mode 755"

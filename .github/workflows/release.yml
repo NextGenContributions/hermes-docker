@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  schedule:
+    - cron: '17 1 * * 0'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Release increment
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      major-minor: ${{ steps.release.outputs.major-minor }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Ensure branch has not advanced or diverged
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+      - name: Commit and tag
+        id: release
+        env:
+          BUMP: ${{ inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          version="$(bash scripts/bump-version.sh "$BUMP")"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
+          {
+            echo "version=$version"
+            echo "major-minor=${version%.*}"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: release
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      security-events: write
+    with:
+      ref: ${{ needs.release.outputs.sha }}
+      version: ${{ needs.release.outputs.version }}
+      major-minor: ${{ needs.release.outputs.major-minor }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

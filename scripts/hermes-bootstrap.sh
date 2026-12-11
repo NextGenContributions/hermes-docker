@@ -13,23 +13,9 @@ fi
 export PATH="$HOME/.local/bin:$PATH"
 webapp_index="$HOME/.hermes/hermes-agent/apps/desktop/dist-webapp/index.html"
 
-if [[ "${HERMES_NO_SYSTEMD:-0}" == "1" && -f "$HOME/.hermes/.bootstrap-done" && -x "$HOME/.local/bin/hermes" && -d "$HOME/.hermes/hermes-agent" && -f "$webapp_index" ]]; then
+if [[ -f "$HOME/.hermes/.bootstrap-done" && -x "$HOME/.local/bin/hermes" && -d "$HOME/.hermes/hermes-agent" && -f "$webapp_index" ]]; then
     log "Hermes already bootstrapped; skipping"
     exit 0
-fi
-
-if [[ "${HERMES_NO_SYSTEMD:-0}" != "1" ]]; then
-    # Wait for the user D-Bus socket so `systemctl --user` works reliably.
-    for _ in $(seq 1 30); do
-        if [[ -S "/run/user/1000/bus" ]]; then
-            break
-        fi
-        sleep 0.5
-    done
-    if [[ ! -S "/run/user/1000/bus" ]]; then
-        log "ERROR: /run/user/1000/bus did not appear in time"
-        exit 1
-    fi
 fi
 
 if [[ ! -x "$HOME/.local/bin/hermes" || ! -d "$HOME/.hermes/hermes-agent" ]]; then
@@ -79,13 +65,6 @@ if [[ ! -f "$webapp_index" ]]; then
     fi
 else
     log "Webapp bundle already built; skipping"
-fi
-
-if [[ "${HERMES_NO_SYSTEMD:-0}" != "1" ]]; then
-    # Unit files, enablement and the first start all live in one place so an image
-    # update (which ships new units) refreshes the copies on the volume too.
-    log "Syncing systemd user units and starting the services..."
-    /usr/local/bin/hermes-sync-units.sh
 fi
 
 mkdir -p "$HOME/.hermes"
