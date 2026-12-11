@@ -72,7 +72,7 @@ jobs:
 
   security:
     needs: publish
-    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@58801d7e1dad05a080b1c48ed9714d47d213489a # v1.1.1
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@9bd3378ee5632e5d85c95ea28a625326a5240188 # v1.1.1
     permissions:
       contents: read
       packages: read
