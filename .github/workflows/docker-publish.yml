@@ -39,6 +39,8 @@ jobs:
       ref: ${{ inputs.ref || github.sha }}
       platforms: linux/amd64,linux/arm64
       push: true
+      # Each release starts with a fresh package-install cache.
+      cache-scope: ${{ inputs.version != '' && format('release-{0}', inputs.version) || format('build-{0}', github.sha) }}
       tags: |
         type=ref,event=branch
         type=ref,event=tag
