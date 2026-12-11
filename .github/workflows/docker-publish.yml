@@ -77,8 +77,34 @@ jobs:
       security-events: write
     with:
       image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+      # Let the reusable notification job run before enforcing the same policy.
+      exit-code: '0'
     secrets:
       slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  security-policy:
+    needs: security
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download findings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: trivy-json
+      - name: Enforce vulnerability policy
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
+          print(f"CRITICAL/HIGH findings: {len(findings)}")
+          if findings:
+              print("::error::Image has CRITICAL/HIGH vulnerability findings")
+              sys.exit(1)
+          PY
 
   notify-preview:
     needs: [publish, security]
@@ -120,6 +146,8 @@ jobs:
           for v in findings[:10]:
               lines.append(f"{v.get('VulnerabilityID', '-')} {v.get('PkgName', '-')} {v.get('InstalledVersion', '-')} → {v.get('FixedVersion') or 'unfixed'}")
           lines.append(os.environ["RUN_URL"])
+          if not findings:
+              print("No CRITICAL/HIGH findings; Slack would not be notified.")
           print("Slack payload preview (not sent): " + json.dumps({"text": "\n".join(lines)}))
           PY
 
