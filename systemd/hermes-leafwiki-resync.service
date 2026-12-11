@@ -1,8 +1,0 @@
-[Unit]
-Description=Signal Leafwiki to resync external Markdown edits
-After=hermes-leafwiki.service
-
-[Service]
-Type=oneshot
-ExecCondition=/usr/local/bin/hermes-leafwiki-check.sh
-ExecStart=/usr/local/bin/hermes-leafwiki-resync.sh

@@ -1,65 +1,155 @@
 name: docker-publish
 
-# Builds the thin Amazon Linux 2023 image for linux/amd64 and linux/arm64 on
-# native runners and publishes a single multi-arch manifest list to ghcr.io.
-# Build/publish logic lives in the shared reusable workflow:
-#   https://github.com/NextGenContributions/docker-multiarch-template
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'Dockerfile'
-      - 'scripts/**'
-      - 'systemd/**'
-      - 'tests/**'
-      - 'docker-compose.yml'
-      - 'docker-compose.systemd.yml'
-      - '.github/workflows/docker-publish.yml'
   push:
     branches: [main]
     tags: ['v*']
-    paths:
-      - 'Dockerfile'
-      - 'scripts/**'
-      - 'systemd/**'
-      - 'tests/**'
-      - 'docker-compose.yml'
-      - 'docker-compose.systemd.yml'
-      - '.github/workflows/docker-publish.yml'
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      major-minor:
+        type: string
+        required: true
+    secrets:
+      SLACK_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: docker-publish-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-publish-${{ github.ref }}-${{ inputs.version || 'event' }}
+  cancel-in-progress: false
 
 jobs:
   publish:
     if: github.event_name != 'pull_request'
-    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@v1
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/docker-publish.yml@7102a30c24e3a5963398dac3c627647e9337d0f8
     permissions:
       contents: read
       packages: write
     with:
+      ref: ${{ inputs.ref || github.sha }}
       platforms: linux/amd64,linux/arm64
       push: true
+      tags: |
+        type=ref,event=branch
+        type=ref,event=tag
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=sha,format=short,prefix=sha-
+        type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+        type=raw,value=v${{ inputs.version }},enable=${{ inputs.version != '' }}
+        type=raw,value=${{ inputs.major-minor }},enable=${{ inputs.version != '' }}
+        type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || inputs.version != '' }}
+        type=raw,value=latest,enable={{is_default_branch}}
       test-command: |
         set -euo pipefail
-        for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
+        for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find; do
           docker run --rm --entrypoint bash "$IMAGE" -c "command -v $tool" >/dev/null \
-            || { echo "::error::$tool missing from the linux/${EXPECTED_ARCH} image"; exit 1; }
+            || { echo "::error::$tool missing from linux/${EXPECTED_ARCH}"; exit 1; }
         done
         docker run --rm --entrypoint bash "$IMAGE" -c '
+          for tool in systemctl loginctl dbus-daemon; do
+            if command -v "$tool"; then exit 1; fi
+          done
+          [ "$(id -u hermes)" = "1000" ]
           gh --version | head -1
           openshell --version
           soffice --version
           pdftotext -v 2>&1 | head -1
-          [ "$(id -u hermes)" = "1000" ]
-          test -f /var/lib/systemd/linger/hermes
         '
-        # The full Hermes install is skipped in CI (HERMES_SKIP_BOOTSTRAP=1) because
-        # it requires provider credentials and several minutes of downloads; smoke.sh
-        # still proves systemd, user@1000, the env bridge, and clean shutdown work.
         IMAGE="$IMAGE" bash tests/smoke.sh
-        IMAGE="$IMAGE" bash tests/smoke-supervised.sh
+
+  security:
+    needs: publish
+    uses: NextGenContributions/docker-multiarch-template/.github/workflows/security-scan.yml@7102a30c24e3a5963398dac3c627647e9337d0f8
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    with:
+      image-ref: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+      # Let the reusable notification job run before enforcing the same policy.
+      exit-code: '0'
+    secrets:
+      slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  security-policy:
+    needs: security
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download findings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: trivy-json
+      - name: Enforce vulnerability policy
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
+          print(f"CRITICAL/HIGH findings: {len(findings)}")
+          if findings:
+              print("::error::Image has CRITICAL/HIGH vulnerability findings")
+              sys.exit(1)
+          PY
+
+  notify-preview:
+    needs: [publish, security]
+    if: ${{ always() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Find scan report
+        id: report
+        if: ${{ env.SLACK_WEBHOOK_URL == '' }}
+        run: |
+          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "trivy-json" and .expired == false)] | length')"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "Slack webhook is unset; notification is skipped."
+      - name: Download findings
+        if: ${{ env.SLACK_WEBHOOK_URL == '' && steps.report.outputs.count != '0' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: trivy-json
+      - name: Show notification payload preview
+        if: ${{ env.SLACK_WEBHOOK_URL == '' && steps.report.outputs.count != '0' }}
+        env:
+          IMAGE_REF: ${{ format('{0}@{1}', needs.publish.outputs.image, needs.publish.outputs.digest) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import collections, json, os
+          with open("trivy.json", encoding="utf-8") as f:
+              report = json.load(f)
+          findings = [v for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or []) if v.get("Severity") in ("CRITICAL", "HIGH")]
+          findings.sort(key=lambda v: (v["Severity"] != "CRITICAL", v.get("VulnerabilityID", "")))
+          counts = collections.Counter(v["Severity"] for v in findings)
+          lines = [f"Security scan: {os.environ['GITHUB_REPOSITORY']}", f"Image: {os.environ['IMAGE_REF']}", f"CRITICAL: {counts['CRITICAL']}, HIGH: {counts['HIGH']}"]
+          for v in findings[:10]:
+              lines.append(f"{v.get('VulnerabilityID', '-')} {v.get('PkgName', '-')} {v.get('InstalledVersion', '-')} → {v.get('FixedVersion') or 'unfixed'}")
+          lines.append(os.environ["RUN_URL"])
+          if not findings:
+              print("No CRITICAL/HIGH findings; Slack would not be notified.")
+          print("Slack payload preview (not sent): " + json.dumps({"text": "\n".join(lines)}))
+          PY
 
   pr-verify:
     if: github.event_name == 'pull_request'
@@ -75,42 +165,29 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Lint shell scripts
-        run: shellcheck -x scripts/*.sh systemd/10-hermes-container-env tests/*.sh
-
+        run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Build image
-        run: |
-          docker build --platform "${{ matrix.platform }}" \
-            --cache-from "type=gha,scope=pr-${{ matrix.arch }}" \
-            --cache-to "type=gha,mode=max,scope=pr-${{ matrix.arch }}" \
-            -t hermes-docker:thin .
-
+        run: docker build --platform "${{ matrix.platform }}" -t hermes-docker:thin .
       - name: Verify tools and user setup
         run: |
           set -euo pipefail
-          for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find systemctl loginctl; do
+          for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find; do
             docker run --rm --entrypoint bash hermes-docker:thin -c "command -v $tool" >/dev/null \
-              || { echo "::error::$tool missing from the linux/${{ matrix.arch }} image"; exit 1; }
+              || { echo "::error::$tool missing from linux/${{ matrix.arch }}"; exit 1; }
           done
           docker run --rm --entrypoint bash hermes-docker:thin -c '
+            for tool in systemctl loginctl dbus-daemon; do
+              if command -v "$tool"; then exit 1; fi
+            done
+            [ "$(id -u hermes)" = "1000" ]
             gh --version | head -1
             openshell --version
             soffice --version
             pdftotext -v 2>&1 | head -1
-            [ "$(id -u hermes)" = "1000" ]
-            test -f /var/lib/systemd/linger/hermes
           '
-
-      - name: Run systemd boot smoke test
-        # The full Hermes install is skipped in CI (HERMES_SKIP_BOOTSTRAP=1) because
-        # it requires provider credentials and several minutes of downloads.
+      - name: Run lifecycle smoke test
         run: IMAGE=hermes-docker:thin bash tests/smoke.sh
-
-      - name: Run supervised smoke test
-        # The full bootstrap+gateway path is skipped in CI because the install
-        # downloads several minutes of toolchains; smoke-supervised.sh verifies
-        # compose config, env bridge, and unprivileged leafwiki under --init.
-        run: IMAGE=hermes-docker:thin bash tests/smoke-supervised.sh

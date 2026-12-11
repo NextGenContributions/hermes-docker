@@ -15,11 +15,9 @@ ARG OPENSHELL_VERSION=0.1.12
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
-# Install systemd, user-manager dependencies, CLI tools, installer prerequisites,
+# Install CLI tools, installer prerequisites,
 # and the shared libraries required by headless LibreOffice.
 RUN microdnf install -y --setopt=install_weak_deps=0 \
-        systemd \
-        dbus \
         shadow-utils \
         vim-enhanced \
         poppler-utils \
@@ -144,46 +142,23 @@ RUN case "$TARGETARCH" in \
 COPY --from=blogwatcher /blogwatcher-cli /usr/local/bin/blogwatcher-cli
 COPY --from=leafwiki /app/leafwiki /usr/local/bin/leafwiki
 
-# Create unprivileged hermes user (uid/gid 1000) with systemd linger enabled.
+# Create unprivileged hermes user (uid/gid 1000).
 RUN groupadd -g 1000 hermes && \
     useradd -u 1000 -g 1000 -m -s /bin/bash hermes && \
-    mkdir -p /var/lib/systemd/linger && \
-    touch /var/lib/systemd/linger/hermes && \
     printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/hermes-path.sh && \
     chmod 0644 /etc/profile.d/hermes-path.sh
 
-# Install bootstrap, service helpers, and systemd units.
+# Install bootstrap and workload helpers.
 COPY scripts/ /usr/local/bin/
 RUN chmod 0755 \
     /usr/local/bin/container-entrypoint.sh \
     /usr/local/bin/hermes-bootstrap.sh \
-    /usr/local/bin/hermes-sync-units.sh \
     /usr/local/bin/hermes-dashboard-check.sh \
     /usr/local/bin/hermes-dashboard-run.sh \
     /usr/local/bin/hermes-leafwiki-check.sh \
     /usr/local/bin/hermes-leafwiki-resync.sh \
     /usr/local/bin/hermes-healthcheck.sh
 
-COPY systemd/10-hermes-container-env /usr/lib/systemd/user-environment-generators/10-hermes-container-env
-COPY systemd/pam.d-systemd-user /etc/pam.d/systemd-user
-RUN chmod 0755 /usr/lib/systemd/user-environment-generators/10-hermes-container-env && \
-    chmod 0644 /etc/pam.d/systemd-user
-
-COPY systemd/hermes-bootstrap.service /etc/systemd/system/hermes-bootstrap.service
-COPY systemd/hermes-units.service /etc/systemd/system/hermes-units.service
-RUN mkdir -p /etc/systemd/system/multi-user.target.wants && \
-    ln -sf /etc/systemd/system/hermes-bootstrap.service /etc/systemd/system/multi-user.target.wants/hermes-bootstrap.service && \
-    ln -sf /etc/systemd/system/hermes-units.service /etc/systemd/system/multi-user.target.wants/hermes-units.service
-
-RUN install -d -m 0755 /usr/local/share/hermes
-COPY systemd/hermes-gateway.service /usr/local/share/hermes/hermes-gateway.service
-COPY systemd/hermes-dashboard.service /usr/local/share/hermes/hermes-dashboard.service
-COPY systemd/hermes-leafwiki.service /usr/local/share/hermes/hermes-leafwiki.service
-COPY systemd/hermes-leafwiki-resync.service /usr/local/share/hermes/hermes-leafwiki-resync.service
-COPY systemd/hermes-leafwiki-resync.timer /usr/local/share/hermes/hermes-leafwiki-resync.timer
-
 ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki
 
-STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/bin/container-entrypoint.sh"]
-CMD ["init"]

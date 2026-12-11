@@ -1,6 +1,4 @@
-# Supervised mode (default): one unprivileged container per workload, no systemd,
-# no `privileged: true`. For the single-container systemd PID 1 alternative, see
-# `docker-compose.systemd.yml`.
+# One unprivileged container per workload, with no `privileged: true`.
 #
 # - `bootstrap` is a one-shot container that installs Hermes into `hermes-home`
 #   and must complete before `gateway`, `dashboard`, `leafwiki`, and `resync` start.
