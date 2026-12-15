@@ -1,54 +1,53 @@
-# GitHub Actions native egress firewall policy — TRIAL, AUDIT MODE ONLY.
+# GitHub Actions native egress firewall policy - AUDIT MODE ONLY.
 #
 # Docs: https://github.com/github-early-access/actions-native-egress-firewall
-# Status: technical preview. `mode: audit` allows all traffic and flags every
-# request outside the allow list with WOULDBLOCK / wouldBlock=true, so this file
-# collects evidence and breaks nothing. Do not switch to `enforce` until the
-# audit artifact has been reviewed.
+# Status: technical preview. `mode: audit` allows all traffic and marks anything
+# outside this list WOULDBLOCK / wouldBlock=true, so this file collects evidence
+# and breaks nothing. Do not switch to `mode: enforce` without re-reading the
+# measured notes below.
 #
-# This file is read by the firewall from the exact ref that triggers the run, so
-# it must be committed to that branch. Preview limitation: a pull request can
-# therefore edit this policy in the same ref it runs under.
+# READ THIS BEFORE EDITING (measured on PR runs 49492800361, 49493126205, 49493327107):
+#   1. Every entry must be a BARE HOST. A single entry written as a URL such as
+#      "https://api.github.com/repos/OWNER/*" makes the preview discard the WHOLE
+#      file and silently fall back to allow-everything - in `audit` AND in
+#      `enforce`. That was measured: with one scheme-style entry, `mode: enforce`
+#      let example.com, pypi.org, registry.npmjs.org and github.com/octocat/*
+#      through untouched.
+#   2. Path-style entries without a scheme ("host/path/*") keep the file valid but
+#      match nothing, so URL-path allowlisting is not available in this preview
+#      build at all.
+#   3. `no-default-urls` is deliberately omitted, which keeps GitHub's
+#      /meta-expanded defaults active: github.com, codeload.github.com,
+#      *blob.core.windows.net (*), *actions.githubusercontent.com (*). Those (*)
+#      entries are GitHub-managed and cannot be re-created as user wildcards.
+#   4. Consequence of (2) and (3): this firewall bounds WHICH HOSTS a compromised
+#      workflow can reach. It cannot stop a push of source code to a third-party
+#      github.com repository, because github.com is default-allowed.
 #
-# `no-default-urls` is deliberately omitted, which keeps GitHub's /meta-expanded
-# defaults active: github.com, codeload.github.com, *blob.core.windows.net (*),
-# *actions.githubusercontent.com (*). The (*) entries are GitHub-managed and are
-# NOT re-creatable as user wildcards, so listing them by hand is wrong.
+# This file is read from the exact ref that triggers the run, so it must be
+# committed to that branch. Preview limitation: a pull request can therefore edit
+# this policy in the same ref it runs under.
 
 mode: audit
 
 allow:
-  # --- GitHub release and object storage (measured in /meta) ---
-  # Redirect target for github.com/<owner>/<repo>/releases/download/... tarballs
+  # --- GitHub API, releases, container registry (all measured in the audit artifact) ---
+  # api.github.com - used by actions/checkout, docker/metadata-action, Actions tooling
+  - api.github.com
+  # Redirect target for /releases/download/ assets (the gh and openshell tarballs)
   - release-assets.githubusercontent.com
   # Fallback redirect target for release assets / LFS objects
   - objects.githubusercontent.com
-  # GitHub Container Registry: two pinned base images pulled by the Dockerfile,
-  # plus the multi-arch push in the publish job
+  # GHCR: two pinned base images in the Dockerfile plus the multi-arch push
   - ghcr.io
-  # GHCR layer blob redirect host (guess — confirm in the audit artifact)
+  # GHCR layer blobs (measured: 22 requests per build)
   - pkg-containers.githubusercontent.com
 
-  # --- Owner-scoped and action-owner URL rules (UNPROVEN syntax, this is the experiment) ---
-  # Own org repos on github.com (measured owner: NextGenContributions)
-  - "https://github.com/NextGenContributions/*"
-  # Own org API calls. api.github.com is NOT in the /meta defaults, so this is the
-  # decisive path-rule test: api.github.com/repos/octocat/* must stay WOULDBLOCK
-  # while api.github.com/repos/NextGenContributions/* is allowed.
-  - "https://api.github.com/repos/NextGenContributions/*"
-  # Own org tarball downloads
-  - "https://codeload.github.com/NextGenContributions/*"
-  # Third-party action owners used by the workflows and by the reusable template
-  - "https://github.com/actions/*"
-  - "https://codeload.github.com/actions/*"
-  - "https://github.com/docker/*"
-  - "https://codeload.github.com/docker/*"
-
-  # --- Docker Hub / BuildKit (Dockerfile syntax frontend + docker/setup-buildx-action) ---
+  # --- Docker Hub / BuildKit frontend ---
   - registry-1.docker.io
   - auth.docker.io
-  # Docker Hub layer CDN
-  - production.cloudflare.docker.com
+  # Docker Hub layer CDN (measured name - cloudfront, not cloudflare)
+  - production.cloudfront.docker.com
 
   # --- Go module proxy (`go run actionlint` in the pr-verify lint step) ---
   - proxy.golang.org
@@ -58,10 +57,12 @@ allow:
   # --- AWS Public ECR and the Amazon Linux 2023 microdnf repos ---
   # FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
   - public.ecr.aws
-  # AL2023 rpm mirror CDN used by microdnf (guess — confirm in the audit artifact)
+  # AL2023 rpm mirror CDN - the busiest host of the whole build (342 requests)
   - cdn.amazonlinux.com
+  # ECR blob CDN seen in the audit artifact (AWS-owned, hashed hostname)
+  - d5l0dvt14r5h8.cloudfront.net
 
-  # --- LibreOffice TDF mirrors (all five fallbacks in the Dockerfile) ---
+  # --- LibreOffice TDF mirrors (the five fallbacks in the Dockerfile) ---
   - mirror.download.org
   - mirrors.dotsrc.org
   - ftp.osuosl.org
