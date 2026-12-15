@@ -1,13 +1,9 @@
-# TRIAL-ONLY diagnostic, T2: same valid host entry as T1, plus ONE path-style
-# entry with the scheme, exactly as the rollout spec writes it.
-# Reading the result:
-#   - WOULDBLOCKs still appear and api own repo is allowed -> path rules parse.
-#   - No WOULDBLOCKs at all -> the path entry makes the whole file invalid and the
-#     firewall silently falls back to allow-all.
-#   - WOULDBLOCKs appear and api own repo is refused too -> the file loads but the
-#     path entry matches nothing.
+# TRIAL-ONLY diagnostic, T3: path-style entry WITHOUT the scheme prefix, to test
+# whether the preview grammar wants host+path rather than a URL.
+#   - WOULDBLOCKs appear and api own repo is allowed -> host/path grammar works.
+#   - No WOULDBLOCKs at all -> this form also invalidates the whole file.
 mode: audit
 
 allow:
   - github.com
-  - "https://api.github.com/repos/NextGenContributions/*"
+  - "api.github.com/repos/NextGenContributions/*"
