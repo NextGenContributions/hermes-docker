@@ -1,0 +1,8 @@
+# TRIAL-ONLY diagnostic: does the preview load a host-only policy at all?
+# T1 = the smallest possible valid policy. If example.com is still HTTP ALLOWED
+# with this file, the policy is not being loaded for pull_request runs at all,
+# and the path rules in the real policy are not the cause.
+mode: audit
+
+allow:
+  - github.com

@@ -87,7 +87,9 @@ jobs:
 
 
   pr-verify:
-    if: github.event_name == 'pull_request'
+    # TRIAL-ONLY: disabled on the diagnostic branch so the ~4 min image build does
+    # not run for every policy iteration; the probe workflow carries the evidence.
+    if: github.event_name == 'pull_request' && false
     strategy:
       fail-fast: false
       matrix:
