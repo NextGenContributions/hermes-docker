@@ -1,0 +1,69 @@
+# GitHub Actions native egress firewall policy — TRIAL, AUDIT MODE ONLY.
+#
+# Docs: https://github.com/github-early-access/actions-native-egress-firewall
+# Status: technical preview. `mode: audit` allows all traffic and flags every
+# request outside the allow list with WOULDBLOCK / wouldBlock=true, so this file
+# collects evidence and breaks nothing. Do not switch to `enforce` until the
+# audit artifact has been reviewed.
+#
+# This file is read by the firewall from the exact ref that triggers the run, so
+# it must be committed to that branch. Preview limitation: a pull request can
+# therefore edit this policy in the same ref it runs under.
+#
+# `no-default-urls` is deliberately omitted, which keeps GitHub's /meta-expanded
+# defaults active: github.com, codeload.github.com, *blob.core.windows.net (*),
+# *actions.githubusercontent.com (*). The (*) entries are GitHub-managed and are
+# NOT re-creatable as user wildcards, so listing them by hand is wrong.
+
+mode: audit
+
+allow:
+  # --- GitHub release and object storage (measured in /meta) ---
+  # Redirect target for github.com/<owner>/<repo>/releases/download/... tarballs
+  - release-assets.githubusercontent.com
+  # Fallback redirect target for release assets / LFS objects
+  - objects.githubusercontent.com
+  # GitHub Container Registry: two pinned base images pulled by the Dockerfile,
+  # plus the multi-arch push in the publish job
+  - ghcr.io
+  # GHCR layer blob redirect host (guess — confirm in the audit artifact)
+  - pkg-containers.githubusercontent.com
+
+  # --- Owner-scoped and action-owner URL rules (UNPROVEN syntax, this is the experiment) ---
+  # Own org repos on github.com (measured owner: NextGenContributions)
+  - "https://github.com/NextGenContributions/*"
+  # Own org API calls. api.github.com is NOT in the /meta defaults, so this is the
+  # decisive path-rule test: api.github.com/repos/octocat/* must stay WOULDBLOCK
+  # while api.github.com/repos/NextGenContributions/* is allowed.
+  - "https://api.github.com/repos/NextGenContributions/*"
+  # Own org tarball downloads
+  - "https://codeload.github.com/NextGenContributions/*"
+  # Third-party action owners used by the workflows and by the reusable template
+  - "https://github.com/actions/*"
+  - "https://codeload.github.com/actions/*"
+  - "https://github.com/docker/*"
+  - "https://codeload.github.com/docker/*"
+
+  # --- Docker Hub / BuildKit (Dockerfile syntax frontend + docker/setup-buildx-action) ---
+  - registry-1.docker.io
+  - auth.docker.io
+  # Docker Hub layer CDN
+  - production.cloudflare.docker.com
+
+  # --- Go module proxy (`go run actionlint` in the pr-verify lint step) ---
+  - proxy.golang.org
+  - sum.golang.org
+  - storage.googleapis.com
+
+  # --- AWS Public ECR and the Amazon Linux 2023 microdnf repos ---
+  # FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
+  - public.ecr.aws
+  # AL2023 rpm mirror CDN used by microdnf (guess — confirm in the audit artifact)
+  - cdn.amazonlinux.com
+
+  # --- LibreOffice TDF mirrors (all five fallbacks in the Dockerfile) ---
+  - mirror.download.org
+  - mirrors.dotsrc.org
+  - ftp.osuosl.org
+  - ftp.fau.de
+  - download.documentfoundation.org

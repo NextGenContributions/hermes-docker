@@ -1,0 +1,77 @@
+# TRIAL-ONLY: egress firewall policy-load and path-rule probe.
+# Delete this file before any `mode: enforce` rollout.
+#
+# GitHub only accepts a workflow_dispatch for a workflow that is on the default
+# branch, so this file cannot be dispatched from a feature branch. Until it lands
+# on main, the same six probes run from the temporary step in pr-verify.
+#
+# Docs: https://github.com/github-early-access/actions-native-egress-firewall
+
+name: egress-firewall-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04-firewall
+    permissions:
+      contents: read
+    steps:
+      - name: "1. Canary - unlisted non-GitHub host (example.com)"
+        shell: bash
+        run: |
+          set +e
+          timeout 20 curl -sS -o /dev/null -w 'PROBE canary example.com -> %{http_code}\n' \
+            --max-time 15 https://example.com || echo "PROBE canary example.com -> curl_exit=$?"
+
+      - name: "2. Own repository over git"
+        shell: bash
+        run: |
+          set +e
+          git ls-remote "https://github.com/${{ github.repository }}.git" HEAD
+          echo "PROBE git own repo -> exit=$? (expected allowed)"
+
+      - name: "3. Third-party repository over git (inconclusive under the defaults)"
+        shell: bash
+        run: |
+          set +e
+          git ls-remote https://github.com/octocat/Hello-World.git HEAD
+          echo "PROBE git third-party repo -> exit=$? (github.com is default-allowed, so recorded, not judged)"
+
+      - name: "4. GitHub API - own repository (covered by the owner path rule)"
+        shell: bash
+        run: |
+          set +e
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api own repo -> %{http_code}\n' --max-time 15 \
+            "https://api.github.com/repos/${{ github.repository }}" || echo "PROBE api own repo -> curl_exit=$?"
+
+      - name: "5. GitHub API - third-party repository (decisive path-rule test)"
+        shell: bash
+        run: |
+          set +e
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api third-party repo -> %{http_code}\n' --max-time 15 \
+            https://api.github.com/repos/octocat/Hello-World || echo "PROBE api third-party repo -> curl_exit=$?"
+
+      - name: "6. GitHub API root (host-level versus path-level)"
+        shell: bash
+        run: |
+          set +e
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api root -> %{http_code}\n' --max-time 15 \
+            https://api.github.com/ || echo "PROBE api root -> curl_exit=$?"
+
+      - name: "7. Expected verdict table"
+        shell: bash
+        run: |
+          cat <<'EOF'
+          === PROBE VERDICT TABLE (compare against the firewall artifact / run summary) ===
+          PROBE canary example.com   | expect wouldBlock: true  | proves the policy file was loaded
+          PROBE git own repo         | expect wouldBlock: false | own repo allowed
+          PROBE git third-party repo | expect wouldBlock: false | inconclusive, github.com is default-allowed
+          PROBE api own repo         | expect wouldBlock: false | matched by https://api.github.com/repos/NextGenContributions/*
+          PROBE api third-party repo | true if path-aware / false if host-only | DECISIVE
+          PROBE api root             | true if path-aware / false if host-only | DECISIVE
+          EOF

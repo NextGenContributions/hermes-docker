@@ -38,6 +38,10 @@ jobs:
     with:
       ref: ${{ inputs.ref || github.sha }}
       platforms: linux/amd64,linux/arm64
+      # Egress-firewall trial: amd64 builds run on the firewalled runner.
+      # No arm64 firewall runner label is documented, so runner-arm64 stays on the
+      # template default (ubuntu-24.04-arm) and arm64 is outside the firewall.
+      runner-amd64: ubuntu-24.04-firewall
       push: true
       # Each release starts with a fresh package-install cache.
       cache-scope: ${{ inputs.version != '' && format('release-{0}', inputs.version) || format('build-{0}', github.sha) }}
@@ -93,7 +97,7 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-24.04
+            runner: ubuntu-24.04-firewall
             arch: amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
@@ -101,6 +105,47 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      # TRIAL-ONLY step: six probes that show whether the policy file was loaded
+      # (audit mode) and whether owner-scoped github.com / api.github.com path rules
+      # are honoured. Delete together with .github/workflows/egress-firewall-probe.yml.
+      - name: Probe the egress firewall policy
+        if: matrix.arch == 'amd64'
+        run: |
+          set +e
+
+          echo "=== PROBE 1: canary, unlisted non-GitHub host (example.com) ==="
+          timeout 20 curl -sS -o /dev/null -w 'PROBE canary example.com -> %{http_code}\n' \
+            --max-time 15 https://example.com || echo "PROBE canary example.com -> curl_exit=$?"
+
+          echo "=== PROBE 2: own repository over git ==="
+          git ls-remote "https://github.com/${{ github.repository }}.git" HEAD
+          echo "PROBE git own repo -> exit=$? (expected allowed)"
+
+          echo "=== PROBE 3: third-party repository over git (github.com is default-allowed) ==="
+          git ls-remote https://github.com/octocat/Hello-World.git HEAD
+          echo "PROBE git third-party repo -> exit=$? (recorded, not judged)"
+
+          echo "=== PROBE 4: GitHub API, own repository (covered by the owner path rule) ==="
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api own repo -> %{http_code}\n' --max-time 15 \
+            "https://api.github.com/repos/${{ github.repository }}" || echo "PROBE api own repo -> curl_exit=$?"
+
+          echo "=== PROBE 5: GitHub API, third-party repository (DECISIVE path-rule test) ==="
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api third-party repo -> %{http_code}\n' --max-time 15 \
+            https://api.github.com/repos/octocat/Hello-World || echo "PROBE api third-party repo -> curl_exit=$?"
+
+          echo "=== PROBE 6: GitHub API root (host-level versus path-level) ==="
+          timeout 20 curl -sS -o /dev/null -w 'PROBE api root -> %{http_code}\n' --max-time 15 \
+            https://api.github.com/ || echo "PROBE api root -> curl_exit=$?"
+
+          cat <<'EOF'
+          === PROBE VERDICT TABLE (compare against the firewall artifact / run summary) ===
+          PROBE canary example.com   | expect wouldBlock: true  | proves the policy file was loaded
+          PROBE git own repo         | expect wouldBlock: false | own repo allowed
+          PROBE git third-party repo | expect wouldBlock: false | inconclusive, github.com is default-allowed
+          PROBE api own repo         | expect wouldBlock: false | matched by https://api.github.com/repos/NextGenContributions/*
+          PROBE api third-party repo | true if path-aware / false if host-only | DECISIVE
+          PROBE api root             | true if path-aware / false if host-only | DECISIVE
+          EOF
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
       - name: Lint workflows
