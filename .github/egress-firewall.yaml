@@ -1,10 +1,7 @@
-# TRIAL-ONLY diagnostic, T4: does a malformed (scheme-style) entry fail OPEN in
-# enforce mode? Same file shape as T2, only the mode changes.
-#   - every probe still 200 + HTTP ALLOWED -> the file was discarded and enforce
-#     falls back to allow-all (a silent security hole, not just a lint problem).
-#   - probes refused / HTTP WOULDBLOCK -> enforce loads and this is a parse issue only.
+# TRIAL-ONLY diagnostic, T5: enforce with a VALID host-only policy. Proves the
+# mechanism actually blocks when the file parses (T4 showed it fails open when it
+# does not). Expect example/api/pypi/npm to be refused, github.com allowed.
 mode: enforce
 
 allow:
   - github.com
-  - "https://api.github.com/repos/NextGenContributions/*"
