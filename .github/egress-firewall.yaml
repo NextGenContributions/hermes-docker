@@ -1,0 +1,7 @@
+# TRIAL-ONLY diagnostic, T5: enforce with a VALID host-only policy. Proves the
+# mechanism actually blocks when the file parses (T4 showed it fails open when it
+# does not). Expect example/api/pypi/npm to be refused, github.com allowed.
+mode: enforce
+
+allow:
+  - github.com
