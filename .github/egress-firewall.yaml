@@ -1,0 +1,78 @@
+# GitHub Actions native egress firewall policy - AUDIT MODE ONLY.
+#
+# Docs: https://github.com/github-early-access/actions-native-egress-firewall
+# Status: technical preview. `mode: audit` allows all traffic and marks anything
+# outside this list WOULDBLOCK / wouldBlock=true, so this file collects evidence
+# and breaks nothing. Do not switch to `mode: enforce` without re-reading the
+# measured notes below.
+#
+# READ THIS BEFORE EDITING (measured on PR runs 49492800361, 49493126205, 49493327107):
+#   1. Every entry must be a BARE HOST. A single entry written as a URL such as
+#      "https://api.github.com/repos/OWNER/*" makes the preview discard the WHOLE
+#      file and silently fall back to allow-everything - in `audit` AND in
+#      `enforce`. That was measured: with one scheme-style entry, `mode: enforce`
+#      let example.com, pypi.org, registry.npmjs.org and github.com/octocat/*
+#      through untouched.
+#   2. Path-style entries without a scheme ("host/path/*") keep the file valid but
+#      match nothing, so URL-path allowlisting is not available in this preview
+#      build at all.
+#   3. `no-default-urls` is deliberately omitted, which keeps GitHub's
+#      /meta-expanded defaults active: github.com, codeload.github.com,
+#      *blob.core.windows.net (*), *actions.githubusercontent.com (*). Those (*)
+#      entries are GitHub-managed and cannot be re-created as user wildcards.
+#   4. Consequence of (2) and (3): this firewall bounds WHICH HOSTS a compromised
+#      workflow can reach. It cannot stop a push of source code to a third-party
+#      github.com repository, because github.com is default-allowed.
+#
+# This file is read from the exact ref that triggers the run, so it must be
+# committed to that branch. Preview limitation: a pull request can therefore edit
+# this policy in the same ref it runs under.
+
+mode: audit
+
+allow:
+  # --- GitHub API, releases, container registry (all measured in the audit artifact) ---
+  # api.github.com - used by actions/checkout, docker/metadata-action, Actions tooling
+  - api.github.com
+  # Redirect target for /releases/download/ assets (the gh and openshell tarballs)
+  - release-assets.githubusercontent.com
+  # Fallback redirect target for release assets / LFS objects
+  - objects.githubusercontent.com
+  # GHCR: two pinned base images in the Dockerfile plus the multi-arch push
+  - ghcr.io
+  # GHCR layer blobs (measured: 22 requests per build)
+  - pkg-containers.githubusercontent.com
+
+  # --- Docker Hub / BuildKit frontend ---
+  - registry-1.docker.io
+  - auth.docker.io
+  # Docker Hub layer CDN (measured name - cloudfront, not cloudflare)
+  - production.cloudfront.docker.com
+
+  # --- Go module proxy (`go run actionlint` in the pr-verify lint step) ---
+  - proxy.golang.org
+  - sum.golang.org
+  # NOTE: storage.googleapis.com was here and was removed on purpose - it had zero
+  # requests in the audited build (`go` fetches modules through proxy.golang.org),
+  # and it would be an unauthenticated PUT channel to any attacker-owned GCS bucket.
+
+  # --- AWS Public ECR and the Amazon Linux 2023 microdnf repos ---
+  # FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
+  - public.ecr.aws
+  # AL2023 rpm mirror CDN - the busiest host of the whole build (342 requests)
+  - cdn.amazonlinux.com
+  # ECR blob CDNs observed in audit runs (AWS-owned, hashed hostnames). Both hashes
+  # appeared for the same amazonlinux blobs on different runs, so AWS rotates or
+  # regions them: this is the most likely thing to break under enforce, and it is an
+  # availability risk, not an exfil channel. Re-audit before flipping to enforce.
+  - d5l0dvt14r5h8.cloudfront.net
+  - d2glxqk2uabbnd.cloudfront.net
+
+  # --- LibreOffice TDF mirrors (the five fallbacks in the Dockerfile) ---
+  - mirror.download.org
+  - mirrors.dotsrc.org
+  - ftp.osuosl.org
+  - ftp.fau.de
+  # MirrorBrain redirector: answers with a 302 to an arbitrary third-party mirror,
+  # so this fallback cannot work under enforce. Only reached when 1-4 all fail.
+  - download.documentfoundation.org

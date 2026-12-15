@@ -38,6 +38,10 @@ jobs:
     with:
       ref: ${{ inputs.ref || github.sha }}
       platforms: linux/amd64,linux/arm64
+      # Egress-firewall trial: amd64 builds run on the firewalled runner.
+      # No arm64 firewall runner label is documented, so runner-arm64 stays on the
+      # template default (ubuntu-24.04-arm) and arm64 is outside the firewall.
+      runner-amd64: ubuntu-24.04-firewall
       push: true
       # Each release starts with a fresh package-install cache.
       cache-scope: ${{ inputs.version != '' && format('release-{0}', inputs.version) || format('build-{0}', github.sha) }}
@@ -88,12 +92,17 @@ jobs:
 
   pr-verify:
     if: github.event_name == 'pull_request'
+    # Explicit job-level grant: the egress firewall silently skips file-based
+    # enforcement when the job's token lacks contents: read, so this must not
+    # depend on the workflow-level default.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-24.04
+            runner: ubuntu-24.04-firewall
             arch: amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
@@ -101,6 +110,57 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      # Guard rail for the preview's fail-open behaviour: the firewall reads
+      # .github/egress-firewall.yaml from the triggering ref, so a bad entry or a
+      # renamed file silently disables it - even in enforce mode. Measured: one
+      # "https://host/path/*" entry made mode: enforce allow everything. This step
+      # fails loudly instead. Runs on one leg only; it is pure file parsing.
+      - name: Validate the egress firewall policy
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          policy=.github/egress-firewall.yaml
+          test -f "$policy" || { echo "::error::$policy is missing - the firewall skips enforcement without it"; exit 1; }
+          python3 - "$policy" <<'PY'
+          import re, sys
+          try:
+              from ruamel.yaml import YAML
+              load = YAML(typ="safe").load
+          except ImportError:
+              import yaml as _yaml
+              load = _yaml.safe_load
+          path = sys.argv[1]
+          with open(path) as fh:
+              doc = load(fh)
+          errors = []
+          if not isinstance(doc, dict):
+              errors.append("policy root must be a mapping")
+              doc = {}
+          extra = set(doc) - {"mode", "allow", "no-default-urls"}
+          if extra:
+              errors.append(f"unknown top-level keys: {sorted(extra)}")
+          if doc.get("mode") not in {"audit", "enforce"}:
+              errors.append(f"mode must be audit or enforce, got {doc.get('mode')!r}")
+          allow = doc.get("allow")
+          if not isinstance(allow, list) or not allow:
+              errors.append("allow must be a non-empty list")
+              allow = []
+          host = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+          for entry in allow:
+              if not isinstance(entry, str):
+                  errors.append(f"{entry!r} is not a string")
+              elif "://" in entry or "/" in entry:
+                  errors.append(f"{entry!r} looks like a URL: one such entry makes the preview discard the whole policy and allow everything")
+              elif "*" in entry or ":" in entry or entry != entry.strip() or entry != entry.lower():
+                  errors.append(f"{entry!r} is not a bare lowercase hostname")
+              elif not host.match(entry):
+                  errors.append(f"{entry!r} is not a valid hostname")
+          if errors:
+              for e in errors:
+                  print(f"::error file={path}::{e}")
+              sys.exit(1)
+          print(f"policy OK: mode={doc['mode']}, {len(allow)} host entries")
+          PY
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
       - name: Lint workflows
