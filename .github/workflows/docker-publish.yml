@@ -92,6 +92,11 @@ jobs:
 
   pr-verify:
     if: github.event_name == 'pull_request'
+    # Explicit job-level grant: the egress firewall silently skips file-based
+    # enforcement when the job's token lacks contents: read, so this must not
+    # depend on the workflow-level default.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -105,37 +110,57 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      # TRIAL-ONLY step: proves the policy file is loaded (the canary must be
-      # WOULDBLOCK in audit mode) and that GitHub's own traffic still flows. Delete
-      # together with .github/workflows/egress-firewall-probe.yml.
-      - name: Probe the egress firewall policy
+      # Guard rail for the preview's fail-open behaviour: the firewall reads
+      # .github/egress-firewall.yaml from the triggering ref, so a bad entry or a
+      # renamed file silently disables it - even in enforce mode. Measured: one
+      # "https://host/path/*" entry made mode: enforce allow everything. This step
+      # fails loudly instead. Runs on one leg only; it is pure file parsing.
+      - name: Validate the egress firewall policy
         if: matrix.arch == 'amd64'
         run: |
-          set +e
-
-          echo "=== PROBE 1: canary, a host that is in no allow entry (example.com) ==="
-          timeout 20 curl -sS -o /dev/null -w 'PROBE canary example.com -> %{http_code}\n' \
-            --max-time 15 https://example.com || echo "PROBE canary example.com -> curl_exit=$?"
-
-          echo "=== PROBE 2: own repository over git ==="
-          git ls-remote "https://github.com/${{ github.repository }}.git" HEAD
-          echo "PROBE git own repo -> exit=$? (expected allowed)"
-
-          echo "=== PROBE 3: GitHub API ==="
-          timeout 20 curl -sS -o /dev/null -w 'PROBE api root -> %{http_code}\n' --max-time 15 \
-            https://api.github.com/ || echo "PROBE api root -> curl_exit=$?"
-
-          echo "=== PROBE 4: third-party repository over git (github.com is default-allowed) ==="
-          git ls-remote https://github.com/octocat/Hello-World.git HEAD
-          echo "PROBE git third-party repo -> exit=$? (allowed: host-level rules only)"
-
-          cat <<'EOF'
-          === PROBE VERDICT TABLE (compare against the firewall artifact / run summary) ===
-          PROBE canary example.com   | expect wouldBlock: true  | proves the policy file was loaded
-          PROBE git own repo         | expect wouldBlock: false | our own repo must stay reachable
-          PROBE api root             | expect wouldBlock: false | api.github.com is in allow:
-          PROBE git third-party repo | expect wouldBlock: false | documented gap: host-level rules only
-          EOF
+          set -euo pipefail
+          policy=.github/egress-firewall.yaml
+          test -f "$policy" || { echo "::error::$policy is missing - the firewall skips enforcement without it"; exit 1; }
+          python3 - "$policy" <<'PY'
+          import re, sys
+          try:
+              from ruamel.yaml import YAML
+              load = YAML(typ="safe").load
+          except ImportError:
+              import yaml as _yaml
+              load = _yaml.safe_load
+          path = sys.argv[1]
+          with open(path) as fh:
+              doc = load(fh)
+          errors = []
+          if not isinstance(doc, dict):
+              errors.append("policy root must be a mapping")
+              doc = {}
+          extra = set(doc) - {"mode", "allow", "no-default-urls"}
+          if extra:
+              errors.append(f"unknown top-level keys: {sorted(extra)}")
+          if doc.get("mode") not in {"audit", "enforce"}:
+              errors.append(f"mode must be audit or enforce, got {doc.get('mode')!r}")
+          allow = doc.get("allow")
+          if not isinstance(allow, list) or not allow:
+              errors.append("allow must be a non-empty list")
+              allow = []
+          host = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+          for entry in allow:
+              if not isinstance(entry, str):
+                  errors.append(f"{entry!r} is not a string")
+              elif "://" in entry or "/" in entry:
+                  errors.append(f"{entry!r} looks like a URL: one such entry makes the preview discard the whole policy and allow everything")
+              elif "*" in entry or ":" in entry or entry != entry.strip() or entry != entry.lower():
+                  errors.append(f"{entry!r} is not a bare lowercase hostname")
+              elif not host.match(entry):
+                  errors.append(f"{entry!r} is not a valid hostname")
+          if errors:
+              for e in errors:
+                  print(f"::error file={path}::{e}")
+              sys.exit(1)
+          print(f"policy OK: mode={doc['mode']}, {len(allow)} host entries")
+          PY
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
       - name: Lint workflows

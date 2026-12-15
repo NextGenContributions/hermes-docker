@@ -52,14 +52,19 @@ allow:
   # --- Go module proxy (`go run actionlint` in the pr-verify lint step) ---
   - proxy.golang.org
   - sum.golang.org
-  - storage.googleapis.com
+  # NOTE: storage.googleapis.com was here and was removed on purpose - it had zero
+  # requests in the audited build (`go` fetches modules through proxy.golang.org),
+  # and it would be an unauthenticated PUT channel to any attacker-owned GCS bucket.
 
   # --- AWS Public ECR and the Amazon Linux 2023 microdnf repos ---
   # FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
   - public.ecr.aws
   # AL2023 rpm mirror CDN - the busiest host of the whole build (342 requests)
   - cdn.amazonlinux.com
-  # ECR blob CDN seen in the audit artifact (AWS-owned, hashed hostname)
+  # ECR blob CDN seen in the audit artifact (AWS-owned, hashed hostname).
+  # UNPROVEN for enforce: a live probe of the same blob redirected to a different
+  # AWS distribution hash, so this entry may need updating per region before
+  # enforce - it is availability risk, not an exfil channel.
   - d5l0dvt14r5h8.cloudfront.net
 
   # --- LibreOffice TDF mirrors (the five fallbacks in the Dockerfile) ---
@@ -67,4 +72,6 @@ allow:
   - mirrors.dotsrc.org
   - ftp.osuosl.org
   - ftp.fau.de
+  # MirrorBrain redirector: answers with a 302 to an arbitrary third-party mirror,
+  # so this fallback cannot work under enforce. Only reached when 1-4 all fail.
   - download.documentfoundation.org
