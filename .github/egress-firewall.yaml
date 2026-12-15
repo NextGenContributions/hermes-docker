@@ -1,9 +1,10 @@
-# TRIAL-ONLY diagnostic, T3: path-style entry WITHOUT the scheme prefix, to test
-# whether the preview grammar wants host+path rather than a URL.
-#   - WOULDBLOCKs appear and api own repo is allowed -> host/path grammar works.
-#   - No WOULDBLOCKs at all -> this form also invalidates the whole file.
-mode: audit
+# TRIAL-ONLY diagnostic, T4: does a malformed (scheme-style) entry fail OPEN in
+# enforce mode? Same file shape as T2, only the mode changes.
+#   - every probe still 200 + HTTP ALLOWED -> the file was discarded and enforce
+#     falls back to allow-all (a silent security hole, not just a lint problem).
+#   - probes refused / HTTP WOULDBLOCK -> enforce loads and this is a parse issue only.
+mode: enforce
 
 allow:
   - github.com
-  - "api.github.com/repos/NextGenContributions/*"
+  - "https://api.github.com/repos/NextGenContributions/*"
