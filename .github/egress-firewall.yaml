@@ -61,11 +61,12 @@ allow:
   - public.ecr.aws
   # AL2023 rpm mirror CDN - the busiest host of the whole build (342 requests)
   - cdn.amazonlinux.com
-  # ECR blob CDN seen in the audit artifact (AWS-owned, hashed hostname).
-  # UNPROVEN for enforce: a live probe of the same blob redirected to a different
-  # AWS distribution hash, so this entry may need updating per region before
-  # enforce - it is availability risk, not an exfil channel.
+  # ECR blob CDNs observed in audit runs (AWS-owned, hashed hostnames). Both hashes
+  # appeared for the same amazonlinux blobs on different runs, so AWS rotates or
+  # regions them: this is the most likely thing to break under enforce, and it is an
+  # availability risk, not an exfil channel. Re-audit before flipping to enforce.
   - d5l0dvt14r5h8.cloudfront.net
+  - d2glxqk2uabbnd.cloudfront.net
 
   # --- LibreOffice TDF mirrors (the five fallbacks in the Dockerfile) ---
   - mirror.download.org
