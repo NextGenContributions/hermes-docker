@@ -1,8 +1,13 @@
-# TRIAL-ONLY diagnostic: does the preview load a host-only policy at all?
-# T1 = the smallest possible valid policy. If example.com is still HTTP ALLOWED
-# with this file, the policy is not being loaded for pull_request runs at all,
-# and the path rules in the real policy are not the cause.
+# TRIAL-ONLY diagnostic, T2: same valid host entry as T1, plus ONE path-style
+# entry with the scheme, exactly as the rollout spec writes it.
+# Reading the result:
+#   - WOULDBLOCKs still appear and api own repo is allowed -> path rules parse.
+#   - No WOULDBLOCKs at all -> the path entry makes the whole file invalid and the
+#     firewall silently falls back to allow-all.
+#   - WOULDBLOCKs appear and api own repo is refused too -> the file loads but the
+#     path entry matches nothing.
 mode: audit
 
 allow:
   - github.com
+  - "https://api.github.com/repos/NextGenContributions/*"
