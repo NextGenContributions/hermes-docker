@@ -106,11 +106,13 @@ jobs:
     steps:
       # Trial: standalone L7 egress firewall in audit mode on both amd64 and
       # arm64. Must be the first step so checkout and build run under it.
-      # Docker stays enabled because the next steps run docker build/run.
+      # Docker and sudo stay enabled for now because the next steps run
+      # docker build/run (a remote docker builder is planned later).
       - name: Egress firewall (audit)
         uses: NextGenContributions/harden-runner-ng@d6ff8795820adc41dc3e4203622d1b72634b9fef
         with:
           disable-docker: "false"
+          disable-sudo: "false"
       - uses: actions/checkout@v4
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
