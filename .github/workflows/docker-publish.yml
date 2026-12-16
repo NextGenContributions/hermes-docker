@@ -25,7 +25,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: docker-publish-${{ github.ref }}-${{ inputs.version || 'event' }}
+  # Key per-PR runs by commit so one wedged run cannot block the next push;
+  # release runs (inputs.version set) keep serializing per version.
+  group: docker-publish-${{ github.ref }}-${{ inputs.version || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -109,7 +111,7 @@ jobs:
       # Docker and sudo stay enabled for now because the next steps run
       # docker build/run (a remote docker builder is planned later).
       - name: Egress firewall (audit)
-        uses: NextGenContributions/harden-runner-ng@f550e63805e57f439091d8fb09ea8521302462c1
+        uses: NextGenContributions/harden-runner-ng@e281f640a937980469e47cab8af4e4241595322b
         with:
           disable-docker: "false"
           disable-sudo: "false"
@@ -158,7 +160,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Egress firewall (enforce L7 self-test)
-        uses: NextGenContributions/harden-runner-ng@f550e63805e57f439091d8fb09ea8521302462c1
+        uses: NextGenContributions/harden-runner-ng@e281f640a937980469e47cab8af4e4241595322b
         with:
           policy-file: .github/fixtures/egress-selftest.yaml
       - name: Reading any repository on github.com is allowed
