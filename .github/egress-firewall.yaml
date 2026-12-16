@@ -19,6 +19,8 @@
 #     codeload.github.com, api.github.com, *.githubusercontent.com,
 #     *.actions.githubusercontent.com, *.blob.core.windows.net,
 #     *.pkg.github.com.
+#   * GitHub's runner watchdog (*.githubapp.com) is always allowed by
+#     harden-runner-ng itself since 205134e (observed WOULDBLOCK on amd64).
 #   * The AWS CloudFront hostnames for ECR Public blobs rotate between runs
 #     (two different distributions seen in audit); this is the most likely
 #     availability risk once enforce is enabled.

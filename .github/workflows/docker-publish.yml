@@ -109,7 +109,7 @@ jobs:
       # Docker and sudo stay enabled for now because the next steps run
       # docker build/run (a remote docker builder is planned later).
       - name: Egress firewall (audit)
-        uses: NextGenContributions/harden-runner-ng@d6ff8795820adc41dc3e4203622d1b72634b9fef
+        uses: NextGenContributions/harden-runner-ng@205134e49defd4b97116859f670b7cc0b2f7fcef
         with:
           disable-docker: "false"
           disable-sudo: "false"
@@ -158,19 +158,27 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Egress firewall (enforce L7 self-test)
-        uses: NextGenContributions/harden-runner-ng@d6ff8795820adc41dc3e4203622d1b72634b9fef
+        uses: NextGenContributions/harden-runner-ng@205134e49defd4b97116859f670b7cc0b2f7fcef
         with:
           policy-file: .github/fixtures/egress-selftest.yaml
-      - name: Allowed URL path succeeds
+      - name: Reading any repository on github.com is allowed
         env:
           GIT_TERMINAL_PROMPT: "0"
         run: git ls-remote https://github.com/octocat/Hello-World.git HEAD >/dev/null
-      - name: Other GitHub owner is blocked by the URL-path rule
-        env:
-          GIT_TERMINAL_PROMPT: "0"
+      - name: git push transport to a third-party repo is blocked
         run: |
-          if git ls-remote https://github.com/github/gitignore.git HEAD >/dev/null 2>&1; then
-            echo "::error::URL-path egress rule did not block a third-party GitHub repo"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST             https://github.com/octocat/Hello-World.git/git-receive-pack || true)
+          if [ "$code" != "403" ]; then
+            echo "::error::expected the proxy to reject third-party git-receive-pack with 403, got $code"
+            exit 1
+          fi
+      - name: git push transport to NextGenContributions is allowed through
+        run: |
+          # Unauthenticated, so GitHub answers 401/404 - the point is that it is
+          # NOT the proxy's 403, i.e. the write path to our org was allowed.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST             https://github.com/NextGenContributions/harden-runner-ng.git/git-receive-pack || true)
+          if [ "$code" = "403" ]; then
+            echo "::error::the proxy blocked a push to NextGenContributions"
             exit 1
           fi
       - name: Non-allowed host is blocked

@@ -1,7 +1,22 @@
-# Self-test policy for the harden-runner-ng trial: enforce mode with a single
-# URL-path rule. Proves the two capabilities the native firewall preview lacked:
-# URL-path filtering and arm64 support.
+# Self-test policy for the harden-runner-ng trial.
+#
+# Proves the rule the native firewall preview could not express:
+#   * read any repository on github.com, from any owner
+#   * write (git push) only to the NextGenContributions organisation
+#
+# How the git smart-HTTP protocol maps onto this policy:
+#   * fetch/ls-remote -> GET  /<owner>/<repo>.git/info/refs
+#                        POST /<owner>/<repo>.git/git-upload-pack
+#   * push             -> GET  /<owner>/<repo>.git/info/refs?service=git-receive-pack
+#                        POST /<owner>/<repo>.git/git-receive-pack
+# iron-proxy matches methods and URL paths (not query strings), so the write
+# side is blocked at POST .../git-receive-pack. The GET info/refs step only
+# reads refs and leaks nothing.
 mode: enforce
 no-default-urls: true
 allow:
-  - "https://github.com/octocat/*"
+  # Read any repo, any owner (method + path rules)
+  - "GET https://github.com/*/*/info/refs"
+  - "POST https://github.com/*/*/git-upload-pack"
+  # Write only inside our org: full path tree, all methods
+  - "https://github.com/NextGenContributions/*"
