@@ -1,0 +1,74 @@
+# Egress firewall policy for harden-runner-ng - AUDIT MODE ONLY.
+#
+# This reuses the host allow list measured during the native-firewall
+# experiment (PR #12, runs 49492800361, 49496573951) against the same image
+# build. `mode: audit` allows all traffic and marks anything outside this list
+# WOULDBLOCK in the job summary, so this trial breaks nothing and collects
+# evidence before switching to `mode: enforce`.
+#
+# Why harden-runner-ng replaces the native firewall preview:
+#   * URL-path filtering works here: entries like "https://github.com/org/*"
+#     compile to iron-proxy L7 rules and are enforced (see the
+#     egress-firewall-selftest job). The preview silently discarded the policy
+#     for any scheme-style entry.
+#   * arm64 runners are supported (the preview had no arm64 firewall label).
+#
+# Notes specific to this list:
+#   * Default GitHub host allow list (no-default-urls omitted) keeps the
+#     runner's own control-plane traffic working: github.com,
+#     codeload.github.com, api.github.com, *.githubusercontent.com,
+#     *.actions.githubusercontent.com, *.blob.core.windows.net,
+#     *.pkg.github.com.
+#   * GitHub's runner watchdog (*.githubapp.com) is always allowed by
+#     harden-runner-ng itself since 205134e (observed WOULDBLOCK on amd64).
+#   * The AWS CloudFront hostnames for ECR Public blobs rotate between runs
+#     (two different distributions seen in audit); this is the most likely
+#     availability risk once enforce is enabled.
+#   * docker build traffic (dockerd) runs as root and is exempt from the
+#     proxy/iptables rules; build containers are therefore NOT covered by this
+#     policy in the trial. Do not flip to enforce expecting container-layer
+#     coverage.
+
+mode: audit
+
+allow:
+  # --- GitHub API, releases, container registry (measured in the audit run) ---
+  # api.github.com - actions/checkout, docker/metadata-action, Actions tooling
+  - api.github.com
+  # Redirect target for /releases/download/ assets
+  - release-assets.githubusercontent.com
+  # Fallback redirect target for release assets / LFS objects
+  - objects.githubusercontent.com
+  # GHCR: pinned base images and the multi-arch push
+  - ghcr.io
+  # GHCR layer blobs (22 requests per build)
+  - pkg-containers.githubusercontent.com
+
+  # --- Docker Hub / BuildKit frontend ---
+  - registry-1.docker.io
+  - auth.docker.io
+  # Docker Hub layer CDN (measured name - cloudfront, not cloudflare)
+  - production.cloudfront.docker.com
+
+  # --- Go module proxy (`go run actionlint` in the pr-verify lint step) ---
+  - proxy.golang.org
+  - sum.golang.org
+  # NOTE: storage.googleapis.com was removed on purpose: zero requests in the
+  # audited build and an unauthenticated PUT channel to any GCS bucket.
+
+  # --- AWS Public ECR and the Amazon Linux 2023 microdnf repos ---
+  - public.ecr.aws
+  # AL2023 rpm mirror CDN - busiest host of the whole build (342 requests)
+  - cdn.amazonlinux.com
+  # ECR blob CDNs observed in audit runs (AWS-owned, hashed hostnames; AWS
+  # rotates them, so re-audit before enforcing).
+  - d5l0dvt14r5h8.cloudfront.net
+  - d2glxqk2uabbnd.cloudfront.net
+
+  # --- LibreOffice TDF mirrors (the five fallbacks in the Dockerfile) ---
+  - mirror.download.org
+  - mirrors.dotsrc.org
+  - ftp.osuosl.org
+  - ftp.fau.de
+  # MirrorBrain redirector (302 to an arbitrary third-party mirror)
+  - download.documentfoundation.org

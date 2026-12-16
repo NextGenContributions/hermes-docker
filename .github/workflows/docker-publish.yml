@@ -25,7 +25,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: docker-publish-${{ github.ref }}-${{ inputs.version || 'event' }}
+  # Key per-PR runs by commit so one wedged run cannot block the next push;
+  # release runs (inputs.version set) keep serializing per version.
+  group: docker-publish-${{ github.ref }}-${{ inputs.version || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -88,6 +90,10 @@ jobs:
 
   pr-verify:
     if: github.event_name == 'pull_request'
+    # Explicit job-level grant: harden-runner-ng reads .github/egress-firewall.yaml
+    # through the GitHub Contents API before checkout and fails closed without it.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +106,15 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
+      # Trial: standalone L7 egress firewall in audit mode on both amd64 and
+      # arm64. Must be the first step so checkout and build run under it.
+      # Docker and sudo stay enabled for now because the next steps run
+      # docker build/run (a remote docker builder is planned later).
+      - name: Egress firewall (audit)
+        uses: NextGenContributions/harden-runner-ng@6187bec889ee00c6c5d865fbc74fcdc7cac3ec1d
+        with:
+          disable-docker: "false"
+          disable-sudo: "false"
       - uses: actions/checkout@v4
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
@@ -126,3 +141,51 @@ jobs:
           '
       - name: Run lifecycle smoke test
         run: IMAGE=hermes-docker:thin bash tests/smoke.sh
+
+  # Trial self-test for the two capabilities that blocked the native firewall
+  # preview: URL-path filtering (enforce mode) and arm64 support. Temporary:
+  # drop this job once the main build runs in enforce mode.
+  egress-firewall-selftest:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Egress firewall (enforce L7 self-test)
+        uses: NextGenContributions/harden-runner-ng@6187bec889ee00c6c5d865fbc74fcdc7cac3ec1d
+        with:
+          policy-file: .github/fixtures/egress-selftest.yaml
+      - name: Reading any repository on github.com is allowed
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: git ls-remote https://github.com/octocat/Hello-World.git HEAD >/dev/null
+      - name: git push transport to a third-party repo is blocked
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST             https://github.com/octocat/Hello-World.git/git-receive-pack || true)
+          if [ "$code" != "403" ]; then
+            echo "::error::expected the proxy to reject third-party git-receive-pack with 403, got $code"
+            exit 1
+          fi
+      - name: git push transport to NextGenContributions is allowed through
+        run: |
+          # Unauthenticated, so GitHub answers 401/404 - the point is that it is
+          # NOT the proxy's 403, i.e. the write path to our org was allowed.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST             https://github.com/NextGenContributions/harden-runner-ng.git/git-receive-pack || true)
+          if [ "$code" = "403" ]; then
+            echo "::error::the proxy blocked a push to NextGenContributions"
+            exit 1
+          fi
+      - name: Non-allowed host is blocked
+        run: |
+          if curl -fsS --max-time 10 https://example.com >/dev/null 2>&1; then
+            echo "::error::example.com was not blocked"
+            exit 1
+          fi
