@@ -54,7 +54,7 @@ jobs:
         type=raw,value=latest,enable={{is_default_branch}}
       test-command: |
         set -euo pipefail
-        for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find; do
+        for tool in gh openshell vim soffice pdftotext leafwiki git curl tar gzip find; do
           docker run --rm --entrypoint bash "$IMAGE" -c "command -v $tool" >/dev/null \
             || { echo "::error::$tool missing from linux/${EXPECTED_ARCH}"; exit 1; }
         done
@@ -110,7 +110,7 @@ jobs:
       - name: Verify tools and user setup
         run: |
           set -euo pipefail
-          for tool in gh openshell vim soffice pdftotext blogwatcher-cli leafwiki git curl tar gzip find; do
+          for tool in gh openshell vim soffice pdftotext leafwiki git curl tar gzip find; do
             docker run --rm --entrypoint bash hermes-docker:thin -c "command -v $tool" >/dev/null \
               || { echo "::error::$tool missing from linux/${{ matrix.arch }}"; exit 1; }
           done

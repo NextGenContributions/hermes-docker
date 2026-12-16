@@ -1,8 +1,5 @@
 # syntax=docker/dockerfile:1
 
-# v0.2.1
-FROM ghcr.io/julientant/blogwatcher-cli:0.2.1@sha256:e7a5d0cb2dcb94602ea89623236331219755bc4ff97ea4d3a9a7ae8a2ca7d36e AS blogwatcher
-
 # v0.15.2
 FROM ghcr.io/perber/leafwiki:v0.15.2@sha256:9b99a1cdab68ba529c9614774122429ace5b0c39c70fbce5109cbd9d1b9fef95 AS leafwiki
 
@@ -139,7 +136,6 @@ RUN case "$TARGETARCH" in \
     rm -rf "$tmpdir"
 
 # External single-binary tools.
-COPY --from=blogwatcher /blogwatcher-cli /usr/local/bin/blogwatcher-cli
 COPY --from=leafwiki /app/leafwiki /usr/local/bin/leafwiki
 
 # Create unprivileged hermes user (uid/gid 1000).
