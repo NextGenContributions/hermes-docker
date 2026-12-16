@@ -1,0 +1,7 @@
+# Self-test policy for the harden-runner-ng trial: enforce mode with a single
+# URL-path rule. Proves the two capabilities the native firewall preview lacked:
+# URL-path filtering and arm64 support.
+mode: enforce
+no-default-urls: true
+allow:
+  - "https://github.com/octocat/*"

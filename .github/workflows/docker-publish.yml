@@ -88,6 +88,10 @@ jobs:
 
   pr-verify:
     if: github.event_name == 'pull_request'
+    # Explicit job-level grant: harden-runner-ng reads .github/egress-firewall.yaml
+    # through the GitHub Contents API before checkout and fails closed without it.
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +104,13 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
+      # Trial: standalone L7 egress firewall in audit mode on both amd64 and
+      # arm64. Must be the first step so checkout and build run under it.
+      # Docker stays enabled because the next steps run docker build/run.
+      - name: Egress firewall (audit)
+        uses: NextGenContributions/harden-runner-ng@d6ff8795820adc41dc3e4203622d1b72634b9fef
+        with:
+          disable-docker: "false"
       - uses: actions/checkout@v4
       - name: Lint shell scripts
         run: shellcheck -x scripts/*.sh tests/*.sh openshell-wrapper.sh
@@ -126,3 +137,43 @@ jobs:
           '
       - name: Run lifecycle smoke test
         run: IMAGE=hermes-docker:thin bash tests/smoke.sh
+
+  # Trial self-test for the two capabilities that blocked the native firewall
+  # preview: URL-path filtering (enforce mode) and arm64 support. Temporary:
+  # drop this job once the main build runs in enforce mode.
+  egress-firewall-selftest:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Egress firewall (enforce L7 self-test)
+        uses: NextGenContributions/harden-runner-ng@d6ff8795820adc41dc3e4203622d1b72634b9fef
+        with:
+          policy-file: .github/fixtures/egress-selftest.yaml
+      - name: Allowed URL path succeeds
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: git ls-remote https://github.com/octocat/Hello-World.git HEAD >/dev/null
+      - name: Other GitHub owner is blocked by the URL-path rule
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          if git ls-remote https://github.com/github/gitignore.git HEAD >/dev/null 2>&1; then
+            echo "::error::URL-path egress rule did not block a third-party GitHub repo"
+            exit 1
+          fi
+      - name: Non-allowed host is blocked
+        run: |
+          if curl -fsS --max-time 10 https://example.com >/dev/null 2>&1; then
+            echo "::error::example.com was not blocked"
+            exit 1
+          fi
