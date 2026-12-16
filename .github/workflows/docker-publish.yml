@@ -109,7 +109,7 @@ jobs:
       # Docker and sudo stay enabled for now because the next steps run
       # docker build/run (a remote docker builder is planned later).
       - name: Egress firewall (audit)
-        uses: NextGenContributions/harden-runner-ng@205134e49defd4b97116859f670b7cc0b2f7fcef
+        uses: NextGenContributions/harden-runner-ng@f550e63805e57f439091d8fb09ea8521302462c1
         with:
           disable-docker: "false"
           disable-sudo: "false"
@@ -158,7 +158,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Egress firewall (enforce L7 self-test)
-        uses: NextGenContributions/harden-runner-ng@205134e49defd4b97116859f670b7cc0b2f7fcef
+        uses: NextGenContributions/harden-runner-ng@f550e63805e57f439091d8fb09ea8521302462c1
         with:
           policy-file: .github/fixtures/egress-selftest.yaml
       - name: Reading any repository on github.com is allowed
