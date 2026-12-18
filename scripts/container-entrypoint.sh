@@ -51,6 +51,39 @@ ensure_hermes_home() {
     done
 }
 
+script_dir() {
+    local d
+    d="$(dirname "$0")"
+    (cd "$d" 2>/dev/null && pwd) || echo "$d"
+}
+
+# Re-sync OpenShell credential placeholders into .env files (legacy design,
+# restored): shared keys -> main + every profile; PROFILE_<NAME>_* ->
+# that profile only, prefix stripped; PROFILE_DEFAULT_* -> main. Runs before
+# any workload reads .env, and again on every supervisor respawn (the
+# supervised child re-enters this entrypoint). Non-fatal on failure.
+sync_env_placeholders() {
+    local home="${HERMES_HOME:-${HOME:-/home/hermes}/.hermes}"
+    local script
+    script="$(script_dir)/hermes-sync-env.py"
+    [[ -f "$script" ]] || script="/usr/local/bin/hermes-sync-env.py"
+    [[ -f "$script" ]] || return 0
+    local py="" cand
+    if command -v python3 >/dev/null 2>&1; then
+        py="$(command -v python3)"
+    else
+        for cand in "${HOME:-/home/hermes}"/.hermes/tools/python*/bin/python3 \
+                    "${HOME:-/home/hermes}"/.local/bin/python3; do
+            if [[ -x "$cand" ]]; then py="$cand"; break; fi
+        done
+    fi
+    if [[ -z "$py" ]]; then
+        echo "[container-entrypoint] Warning: no python3 found; env sync skipped" >&2
+        return 0
+    fi
+    "$py" "$script" "$home" || echo "[container-entrypoint] Warning: placeholder sync failed" >&2
+}
+
 drop_to_hermes() {
     local subcmd="$1"
     shift
@@ -80,7 +113,7 @@ fi
 
 cmd="$1"
 case "$cmd" in
-    bootstrap|gateway|dashboard|leafwiki|resync)
+    bootstrap|gateway|dashboard|leafwiki|resync|supervise)
         shift
         if [[ "$(id -u)" -eq 0 ]]; then
             drop_to_hermes "$cmd" "$@"
@@ -92,9 +125,63 @@ case "$cmd" in
         if [[ ! -r /run/hermes-container.env ]]; then
             write_env_bridge >/dev/null
         fi
+        if [[ "$cmd" != "bootstrap" ]]; then
+            sync_env_placeholders
+        fi
         cd "$HOME"
 
         case "$cmd" in
+            supervise)
+                # Single-workload sandbox mode (e.g. OpenShell): one
+                # unprivileged supervisor respawns every enabled longrun
+                # service with backoff. persistent-sync is intentionally
+                # NOT a service: the entire Hermes home is a mounted
+                # volume here, so there is no local copy to sync out.
+                entrypoint_path="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+                sup_script="$(script_dir)/hermes-supervisor.sh"
+                [[ -f "$sup_script" ]] || sup_script="/usr/local/bin/hermes-supervisor.sh"
+                services_dir="${HERMES_SERVICES_DIR:-}"
+                if [[ -z "$services_dir" ]]; then
+                    if [[ -w /run ]]; then
+                        services_dir="/run/hermes-services"
+                    else
+                        services_dir="$HOME/.hermes/run/hermes-services"
+                    fi
+                fi
+                rm -rf "$services_dir"
+                mkdir -p "$services_dir"
+                write_service() {
+                    local name="$1" main_flag="$2"; shift 2
+                    mkdir -p "$services_dir/$name"
+                    {
+                        printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'export HERMES_DIRECT=1'
+                        printf '%s\n' "$@"
+                    } > "$services_dir/$name/run"
+                    chmod 0755 "$services_dir/$name/run"
+                    [[ "$main_flag" == "main" ]] && : > "$services_dir/$name/main"
+                    echo "container-entrypoint: supervising $name" >&2
+                }
+                # Markers live only in the gateway child's env: upstream
+                # stays foreground under supervision instead of trying its
+                # own s6 handoff, without leaking the marker into
+                # operator/dashboard shells.
+                write_service gateway main \
+                    'export HERMES_S6_SUPERVISED_CHILD=1' \
+                    'export HERMES_SUPERVISED_CHILD=1' \
+                    "exec \"$entrypoint_path\" gateway"
+                dash_check="$(script_dir)/hermes-dashboard-check.sh"
+                [[ -x "$dash_check" ]] || dash_check="/usr/local/bin/hermes-dashboard-check.sh"
+                if [[ -x "$dash_check" ]] && "$dash_check" >/dev/null 2>&1; then
+                    write_service dashboard "" "exec \"$entrypoint_path\" dashboard"
+                fi
+                leafwiki_check="$(script_dir)/hermes-leafwiki-check.sh"
+                [[ -x "$leafwiki_check" ]] || leafwiki_check="/usr/local/bin/hermes-leafwiki-check.sh"
+                if [[ -x "$leafwiki_check" ]] && "$leafwiki_check" >/dev/null 2>&1; then
+                    write_service leafwiki "" "exec \"$entrypoint_path\" leafwiki"
+                    write_service resync "" "exec \"$entrypoint_path\" resync"
+                fi
+                exec "$sup_script" "$services_dir"
+                ;;
             bootstrap)
                 exec /usr/local/bin/hermes-bootstrap.sh "$@"
                 ;;
@@ -180,7 +267,7 @@ case "$cmd" in
         fi
         ;;
     *)
-        echo "Usage: $0 {bootstrap|gateway|dashboard|leafwiki|resync|env}" >&2
+        echo "Usage: $0 {bootstrap|gateway|dashboard|leafwiki|resync|supervise|env}" >&2
         exit 2
         ;;
 esac
