@@ -26,6 +26,7 @@ RUN microdnf install -y --setopt=install_weak_deps=0 \
         libatomic \
         util-linux \
         procps-ng \
+        python3 \
         unzip \
         xz \
         which \
@@ -153,6 +154,8 @@ RUN chmod 0755 \
     /usr/local/bin/hermes-dashboard-run.sh \
     /usr/local/bin/hermes-leafwiki-check.sh \
     /usr/local/bin/hermes-leafwiki-resync.sh \
+    /usr/local/bin/hermes-sync-env.py \
+    /usr/local/bin/hermes-supervisor.sh \
     /usr/local/bin/hermes-healthcheck.sh
 
 ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki
