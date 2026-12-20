@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.2] - 2026-12-20
+
+### Changed
+
+- Merge pull request #15 from NextGenContributions/feat/env-sync-supervisor
+- feat(entrypoint): restore profile env sync and add service supervisor
+- chore: drop blogwatcher-cli from the image
+
+
 ## [1.0.1] - 2026-12-13
 
 ### Changed
