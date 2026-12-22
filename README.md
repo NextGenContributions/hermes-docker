@@ -42,7 +42,7 @@ docker run --rm --init -v hermes-home:/home/hermes IMAGE gateway
 
 The shared volume contains Hermes configuration, sessions, skills, checkout, tools, and the bootstrap marker. Back it up before upgrades; existing bind-mount contents must be readable by UID 1000. Update the agent separately using `docker compose exec -u hermes gateway /home/hermes/.local/bin/hermes update`. Update image tools and OS packages with `docker compose pull && docker compose up -d`.
 
-The image includes `gh`, `openshell`, `vim`, `soffice`, `pdftotext`, and `leafwiki`. The OpenShell CLI uses a wrapper at `/usr/local/bin/openshell` and the binary at `/usr/local/libexec/openshell/openshell`.
+The image includes `gh`, `aws`, `copilot`, `agy`, `oci`, `openshell`, `vim`, `soffice`, `pdftotext`, and `leafwiki`. The OpenShell CLI uses a wrapper at `/usr/local/bin/openshell` and the binary at `/usr/local/libexec/openshell/openshell`. AWS CLI lives under `/opt/aws-cli` (symlinked from `/usr/local/bin/aws`) and Oracle CLI in the `/opt/oci-cli` venv (symlinked from `/usr/local/bin/oci`); `openshell-fleet` policies list both the symlink and real binary paths.
 
 ## Releases
 
