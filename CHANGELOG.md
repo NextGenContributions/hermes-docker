@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- AWS CLI v2 2.44.6, GitHub Copilot CLI 1.0.124, Antigravity CLI (agy) 1.5.29 and Oracle Cloud CLI (oci) 3.99.0, all pinned and checksum-verified, matching the tool set in `agent-dev-image` (which already carried copilot/agy and now also gains gh/aws/oci).
+
 ## [1.0.2] - 2026-12-20
 
 ### Changed

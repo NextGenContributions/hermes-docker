@@ -9,6 +9,18 @@ ARG TARGETARCH
 ARG GH_VERSION=2.106.1
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG OPENSHELL_VERSION=0.1.12
+ARG AWS_CLI_VERSION=2.44.6
+ARG AWS_CLI_SHA256_AMD64=b708499fae77c88d3ba061ca06ac1b0391f2a743b5f23f1f727a78dff33b5b42
+ARG AWS_CLI_SHA256_ARM64=3bcfe314760883f68a7791f9bdb1db6adc6f389f7f3c7fb5c2f0320e383983e6
+ARG COPILOT_VERSION=1.0.124
+ARG COPILOT_SHA256_AMD64=144d5c25764c14ee4b43ce821da5078952e126be15bcdc5ccb67d13f04a2e080
+ARG COPILOT_SHA256_ARM64=907e281424fec5e6cf892a814aef4389a997cf329a36252aed2e7accc4ff0c4a
+ARG AGY_VERSION=1.5.29
+ARG AGY_BUILD=4984632496750592
+ARG AGY_SHA512_AMD64=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
+ARG AGY_SHA512_ARM64=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
+ARG OCI_CLI_VERSION=3.99.0
+ARG OCI_CLI_WHEEL_SHA256=2900950e07974b940a46239341325a33c5d7972ad4c2e9753c1ba04f97d6ecb5
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -27,6 +39,7 @@ RUN microdnf install -y --setopt=install_weak_deps=0 \
         util-linux \
         procps-ng \
         python3 \
+        python3-pip \
         unzip \
         xz \
         which \
@@ -67,6 +80,74 @@ RUN tmpdir="$(mktemp -d)" && \
     tar -xzf "${tmpdir}/gh.tar.gz" -C "$tmpdir" --strip-components=2 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" && \
     install -m 0755 "${tmpdir}/gh" /usr/local/bin/gh && \
     rm -rf "$tmpdir"
+
+# Install AWS CLI v2 from the versioned official zip (arch-aware, sha256-pinned).
+# The installer lays down /opt/aws-cli/v2/<ver>/ and symlinks /usr/local/bin/aws;
+# openshell-fleet policy binaries must list both the symlink path and the real
+# dist binary (identity follows the executed image).
+RUN case "$TARGETARCH" in \
+        amd64) aws_arch="x86_64"; sha="${AWS_CLI_SHA256_AMD64}" ;; \
+        arm64) aws_arch="aarch64"; sha="${AWS_CLI_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${aws_arch}-${AWS_CLI_VERSION}.zip" \
+        -o "${tmpdir}/awscliv2.zip" && \
+    echo "${sha}  ${tmpdir}/awscliv2.zip" | sha256sum -c - && \
+    unzip -q "${tmpdir}/awscliv2.zip" -d "${tmpdir}" && \
+    "${tmpdir}/aws/install" -i /opt/aws-cli -b /usr/local/bin && \
+    aws --version | grep -qF "aws-cli/${AWS_CLI_VERSION}" && \
+    rm -rf "${tmpdir}"
+
+# Install GitHub Copilot CLI (pinned, sha256-verified).
+# Same pins as NextGenContributions/agent-dev-image so both sandbox images
+# carry the same agent CLIs. No harness wrapper here: inside hermes-main the
+# credentials arrive through Hermes providers, not /run/agent-secrets.
+RUN case "${TARGETARCH}" in \
+        amd64) arch="x64"; sha="${COPILOT_SHA256_AMD64}" ;; \
+        arm64) arch="arm64"; sha="${COPILOT_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://github.com/github/copilot-cli/releases/download/v${COPILOT_VERSION}/copilot-linux-${arch}.tar.gz" \
+        -o "${tmpdir}/copilot.tar.gz" && \
+    echo "${sha}  ${tmpdir}/copilot.tar.gz" | sha256sum -c - && \
+    tar -xzf "${tmpdir}/copilot.tar.gz" -C "${tmpdir}" copilot && \
+    install -m 0755 "${tmpdir}/copilot" /usr/local/bin/copilot && \
+    copilot --version | grep -qF "${COPILOT_VERSION}" && \
+    rm -rf "${tmpdir}"
+
+# Install Antigravity CLI (agy) (pinned, sha512-verified, named agy on disk).
+RUN case "${TARGETARCH}" in \
+        amd64) url_arch="linux-x64"; file_arch="linux_x64"; sha="${AGY_SHA512_AMD64}" ;; \
+        arm64) url_arch="linux-arm"; file_arch="linux_arm64"; sha="${AGY_SHA512_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_VERSION}-${AGY_BUILD}/${url_arch}/cli_${file_arch}.tar.gz" \
+        -o "${tmpdir}/agy.tar.gz" && \
+    echo "${sha}  ${tmpdir}/agy.tar.gz" | sha512sum -c - && \
+    tar -xzf "${tmpdir}/agy.tar.gz" -C "${tmpdir}" antigravity && \
+    install -m 0755 "${tmpdir}/antigravity" /usr/local/bin/agy && \
+    agy --version | grep -qF "${AGY_VERSION}" && \
+    rm -rf "${tmpdir}"
+
+# Install Oracle Cloud CLI (oci) into an isolated venv at /opt/oci-cli.
+# Official installs are PyPI wheels (py3-none-any); pin the wheel by sha256
+# (downloaded via pip so the CDN path is not hard-coded), then install that
+# exact wheel plus its already-downloaded dependencies. The venv interpreter
+# is the image's system python3; /usr/local/bin/oci symlinks into the venv.
+RUN python3 -m venv /opt/oci-cli && \
+    tmpdir="$(mktemp -d)" && \
+    /opt/oci-cli/bin/pip download --quiet --disable-pip-version-check \
+        --no-cache-dir -d "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" && \
+    wheel="$(ls "${tmpdir}"/oci_cli-*.whl)" && \
+    echo "${OCI_CLI_WHEEL_SHA256}  ${wheel}" | sha256sum -c - && \
+    /opt/oci-cli/bin/pip install --quiet --disable-pip-version-check --no-cache-dir \
+        --no-index --find-links "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" && \
+    ln -sf /opt/oci-cli/bin/oci /usr/local/bin/oci && \
+    oci --version | grep -qx "${OCI_CLI_VERSION}" && \
+    rm -rf "${tmpdir}"
 
 # Install OpenShell CLI from official release tarball (arch-aware via TARGETARCH).
 RUN case "$TARGETARCH" in \
@@ -158,6 +239,7 @@ RUN chmod 0755 \
     /usr/local/bin/hermes-supervisor.sh \
     /usr/local/bin/hermes-healthcheck.sh
 
-ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki
+ENV LEAFWIKI_DATA_DIR=/home/hermes/.hermes/leafwiki \
+    COPILOT_AUTO_UPDATE=false
 
 ENTRYPOINT ["/usr/local/bin/container-entrypoint.sh"]

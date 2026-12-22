@@ -54,7 +54,7 @@ jobs:
         type=raw,value=latest,enable={{is_default_branch}}
       test-command: |
         set -euo pipefail
-        for tool in gh openshell vim soffice pdftotext leafwiki git curl tar gzip find; do
+        for tool in gh aws copilot agy oci openshell vim soffice pdftotext leafwiki git curl tar gzip find; do
           docker run --rm --entrypoint bash "$IMAGE" -c "command -v $tool" >/dev/null \
             || { echo "::error::$tool missing from linux/${EXPECTED_ARCH}"; exit 1; }
         done
@@ -64,6 +64,10 @@ jobs:
           done
           [ "$(id -u hermes)" = "1000" ]
           gh --version | head -1
+          aws --version | head -1
+          copilot --version | head -1
+          agy --version | head -1
+          oci --version
           openshell --version
           soffice --version
           pdftotext -v 2>&1 | head -1
@@ -114,7 +118,7 @@ jobs:
       - name: Verify tools and user setup
         run: |
           set -euo pipefail
-          for tool in gh openshell vim soffice pdftotext leafwiki git curl tar gzip find python3; do
+          for tool in gh aws copilot agy oci openshell vim soffice pdftotext leafwiki git curl tar gzip find python3; do
             docker run --rm --entrypoint bash hermes-docker:thin -c "command -v $tool" >/dev/null \
               || { echo "::error::$tool missing from linux/${{ matrix.arch }}"; exit 1; }
           done
@@ -124,6 +128,10 @@ jobs:
             done
             [ "$(id -u hermes)" = "1000" ]
             gh --version | head -1
+            aws --version | head -1
+            copilot --version | head -1
+            agy --version | head -1
+            oci --version
             openshell --version
             soffice --version
             pdftotext -v 2>&1 | head -1
