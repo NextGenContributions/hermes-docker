@@ -63,8 +63,11 @@ Rules for a good proposal:
   sandbox.
 - Prefer method/path `rules` over `access: full` when the task only needs
   one call: allow one method on the narrowest path.
-- Set `allow_encoded_slash: true` when the denial reason mentions `%2F`
-  (npm scoped-package metadata is the common case).
+- Always set `allow_encoded_slash: true` on proposed L7 endpoints. Fleet
+  base policies and provider profiles carry it policy-wide, so omitting it
+  (the default `false`) conflicts with overlapping endpoints and the
+  proposal is refused. npm scoped-package metadata (`/@scope%2Fname`) is
+  the common case that needs it, but the rule is unconditional here.
 - You cannot propose `protocol: tcp`, `tls: skip`, removals, or changes to
   existing endpoints, and GraphQL/MCP/credential fields are ignored.
   Proposals only add rules. If validation refuses the proposal for overlap
