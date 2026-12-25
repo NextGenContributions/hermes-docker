@@ -228,6 +228,13 @@ RUN groupadd -g 1000 hermes && \
 
 # Install bootstrap and workload helpers.
 COPY scripts/ /usr/local/bin/
+# Policy Advisor guide baked at the paths OpenShell documents for its own
+# injection (/etc/openshell/skills/...). On OpenShell 0.1.12 that injection
+# was not visible inside mock sandboxes (2026-12-25), so bake it: agents can
+# always read it here. Canonical copy: host/policy-advisor-guide.md in
+# openshell-fleet; keep the two in sync when editing.
+COPY policy-advisor-guide.md /etc/openshell/skills/policy_advisor.md
+COPY policy-advisor-guide.md /etc/openshell/skills/policy-advisor/SKILL.md
 RUN chmod 0755 \
     /usr/local/bin/container-entrypoint.sh \
     /usr/local/bin/hermes-bootstrap.sh \
