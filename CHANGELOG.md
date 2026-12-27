@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.3] - 2026-12-27
+
+### Changed
+
+- docs: sync Policy Advisor guide (always allow_encoded_slash:true; fleet base policy-wide)
+- image: bake Policy Advisor guide at /etc/openshell/skills (0.1.12 injection not visible in sandboxes)
+- Merge pull request #16 from NextGenContributions/feat/cloud-clis
+- feat: add AWS, Copilot, Antigravity and Oracle CLIs
+
+
 ## [Unreleased]
 
 ### Added
