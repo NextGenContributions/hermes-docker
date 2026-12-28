@@ -1,0 +1,6 @@
+# actionlint only knows GitHub's documented runner labels, so the egress-firewall
+# preview label has to be declared or `go run actionlint` fails the lint step.
+# Remove this file when the label reaches actionlint's built-in list.
+self-hosted-runner:
+  labels:
+    - ubuntu-24.04-firewall
