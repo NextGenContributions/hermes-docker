@@ -1,15 +1,49 @@
 # syntax=docker/dockerfile:1
 
-# leafwiki is bumped manually: ghcr.io/perber/leafwiki denies anonymous
-# crane/docker pulls (measured 2027-01-01), so the weekly bumper cannot
-# resolve a new digest unauthenticated.
-FROM ghcr.io/perber/leafwiki:v0.15.2@sha256:9b99a1cdab68ba529c9614774122429ace5b0c39c70fbce5109cbd9d1b9fef95 AS leafwiki
+# LeafWiki is built from the pinned upstream source tarball (sha256-verified)
+# instead of copying the ghcr.io binary: the published v0.15.2 binary is built
+# with Go 1.27.4 / x/net v0.62 and fails the HIGH/CRITICAL image scan
+# (CVE-2026-97044/97048/97049/97050/97053, fixed in Go 1.27.5 / x/net v0.64),
+# and ghcr.io/perber/leafwiki denies anonymous pulls anyway. Build mirrors
+# upstream's Dockerfile.builder, with the Go version bumped to 1.27.5 and
+# `go get golang.org/x/net@v0.64.0`. Bump = new tag + tarball sha256 below.
+ARG LEAFWIKI_VERSION=0.15.2
+ARG LEAFWIKI_SRC_SHA256=d548f6af405bcbe307964b0816a103b78c2ea549365e7029544bbe8748b36718
+
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS leafwiki-frontend
+ARG LEAFWIKI_VERSION
+ARG LEAFWIKI_SRC_SHA256
+RUN apk add --no-cache curl ca-certificates \
+    && mkdir -p /src \
+    && curl -fsSL "https://github.com/perber/leafwiki/archive/refs/tags/v${LEAFWIKI_VERSION}.tar.gz" -o /tmp/lw.tar.gz \
+    && echo "${LEAFWIKI_SRC_SHA256}  /tmp/lw.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/lw.tar.gz -C /src --strip-components=1
+WORKDIR /src/ui/leafwiki-ui
+RUN npm ci --ignore-scripts \
+    && VITE_API_URL=/ APP_VERSION=${LEAFWIKI_VERSION} npm run build
+
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS leafwiki-builder
+ARG LEAFWIKI_VERSION
+ARG LEAFWIKI_SRC_SHA256
+RUN apk add --no-cache curl ca-certificates \
+    && mkdir -p /src \
+    && curl -fsSL "https://github.com/perber/leafwiki/archive/refs/tags/v${LEAFWIKI_VERSION}.tar.gz" -o /tmp/lw.tar.gz \
+    && echo "${LEAFWIKI_SRC_SHA256}  /tmp/lw.tar.gz" | sha256sum -c - \
+    && tar xzf /tmp/lw.tar.gz -C /src --strip-components=1
+WORKDIR /src
+COPY --from=leafwiki-frontend /src/ui/leafwiki-ui/dist ./internal/http/dist
+RUN go get golang.org/x/net@v0.64.0 \
+    && go mod download \
+    && CGO_ENABLED=0 go build -trimpath -tags nomsgpack \
+        -ldflags="-s -w -X github.com/perber/wiki/internal/http.EmbedFrontend=true -X github.com/perber/wiki/internal/http.Environment=production -X main.Version=${LEAFWIKI_VERSION}" \
+        -o /out/leafwiki ./cmd/leafwiki \
+    && test -s /out/leafwiki
 
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 
 ARG TARGETARCH
 # bump:github-checksums repo=cli/cli tag-prefix=v checksums=gh_{ver}_checksums.txt
-ARG GH_VERSION=2.106.1
+ARG GH_VERSION=2.108.0
 # Manual bumps (no # bump: annotations on purpose): LibreOffice's per-arch
 # sha256s and /opt/libreoffice26.8 path are inline in its RUN layer, and
 # OPENSHELL_VERSION is fleet-critical (upgrade with openshell-fleet, not
@@ -17,21 +51,21 @@ ARG GH_VERSION=2.106.1
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG OPENSHELL_VERSION=0.1.12
 # bump:aws-cli
-ARG AWS_CLI_VERSION=2.44.6
-ARG AWS_CLI_SHA256_AMD64=b708499fae77c88d3ba061ca06ac1b0391f2a743b5f23f1f727a78dff33b5b42
-ARG AWS_CLI_SHA256_ARM64=3bcfe314760883f68a7791f9bdb1db6adc6f389f7f3c7fb5c2f0320e383983e6
+ARG AWS_CLI_VERSION=2.44.11
+ARG AWS_CLI_SHA256_AMD64=0a301c0340efc9c099938a41205bd11c29df8e130716497551e6d69a0c41ff4b
+ARG AWS_CLI_SHA256_ARM64=663700dbba5c4ec99927bf5b05e136d57f58914f5cf19df19837a0b567d5064b
 # bump:github-sha256 repo=github/copilot-cli tag-prefix=v asset-amd64=copilot-linux-x64.tar.gz asset-arm64=copilot-linux-arm64.tar.gz
-ARG COPILOT_VERSION=1.0.124
-ARG COPILOT_SHA256_AMD64=144d5c25764c14ee4b43ce821da5078952e126be15bcdc5ccb67d13f04a2e080
-ARG COPILOT_SHA256_ARM64=907e281424fec5e6cf892a814aef4389a997cf329a36252aed2e7accc4ff0c4a
+ARG COPILOT_VERSION=1.0.129
+ARG COPILOT_SHA256_AMD64=b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87
+ARG COPILOT_SHA256_ARM64=cf54443fc1a324fa72eb1a5a94f22f622252b54bf43af7c9d8e892f155ea6701
 # bump:agy
 ARG AGY_VERSION=1.5.29
 ARG AGY_BUILD=4984632496750592
 ARG AGY_SHA512_AMD64=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
 ARG AGY_SHA512_ARM64=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
 # bump:pypi package=oci-cli
-ARG OCI_CLI_VERSION=3.99.0
-ARG OCI_CLI_WHEEL_SHA256=2900950e07974b940a46239341325a33c5d7972ad4c2e9753c1ba04f97d6ecb5
+ARG OCI_CLI_VERSION=3.99.1
+ARG OCI_CLI_WHEEL_SHA256=3a1821bcfaf644b01a5dbac22c6bcafccaa76846059bf160bc6c6a9e40a93861
 # Cloudflare CLI toolset (see "Cloudflare CLIs" layer below).
 # Node is pinned by the official tarball + SHASUMS256 sha256; npm packages are
 # version-pinned (registry install; transitive deps resolve from the registry).
@@ -70,6 +104,8 @@ RUN microdnf install -y --setopt=install_weak_deps=0 \
         procps-ng \
         python3 \
         python3-pip \
+        python3.11 \
+        python3.11-pip \
         unzip \
         xz \
         which \
@@ -166,15 +202,20 @@ RUN case "${TARGETARCH}" in \
 # Official installs are PyPI wheels (py3-none-any); pin the wheel by sha256
 # (downloaded via pip so the CDN path is not hard-coded), then install that
 # exact wheel plus its already-downloaded dependencies. The venv interpreter
-# is the image's system python3; /usr/local/bin/oci symlinks into the venv.
-RUN python3 -m venv /opt/oci-cli && \
+# is python3.11 (not the system python3.9): oci-sdk pins urllib3==1.26.20 for
+# py<3.10 (HIGH-flagged) and aiohttp 3.14 needs >=3.10. aiohttp is pinned to
+# 3.14.4 (CVE-2026-111064/111066/123817/128124-128132 fixed) and setuptools is
+# upgraded past the venv-seeded 59.6. /usr/local/bin/oci symlinks into the venv.
+RUN python3.11 -m venv /opt/oci-cli && \
+    /opt/oci-cli/bin/pip install --quiet --disable-pip-version-check --no-cache-dir \
+        --upgrade pip "setuptools>=78.1.1" && \
     tmpdir="$(mktemp -d)" && \
     /opt/oci-cli/bin/pip download --quiet --disable-pip-version-check \
-        --no-cache-dir -d "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" && \
+        --no-cache-dir -d "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" "aiohttp==3.14.4" && \
     wheel="$(ls "${tmpdir}"/oci_cli-*.whl)" && \
     echo "${OCI_CLI_WHEEL_SHA256}  ${wheel}" | sha256sum -c - && \
     /opt/oci-cli/bin/pip install --quiet --disable-pip-version-check --no-cache-dir \
-        --no-index --find-links "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" && \
+        --no-index --find-links "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" "aiohttp==3.14.4" && \
     ln -sf /opt/oci-cli/bin/oci /usr/local/bin/oci && \
     oci --version | grep -qx "${OCI_CLI_VERSION}" && \
     rm -rf "${tmpdir}"
@@ -238,7 +279,7 @@ RUN case "$TARGETARCH" in \
         "node-v${NODE_VERSION}-linux-${node_arch}/lib/node_modules/npm" && \
     install -d -m 0755 /opt/cloudflare/bin && \
     install -m 0755 "${tmpdir}/bin/node" /opt/cloudflare/bin/node && \
-    printf '{"name":"cloudflare-tools","private":true,"dependencies":{"cf":"%s","wrangler":"%s"}}\n' \
+    printf '{"name":"cloudflare-tools","private":true,"overrides":{"ws":"8.23.4"},"dependencies":{"cf":"%s","wrangler":"%s"}}\n' \
         "${CF_CLI_VERSION}" "${WRANGLER_VERSION}" > /opt/cloudflare/package.json && \
     PATH="/opt/cloudflare/bin:$PATH" NPM_CONFIG_CACHE="${tmpdir}/npm-cache" /opt/cloudflare/bin/node "${tmpdir}/lib/node_modules/npm/bin/npm-cli.js" \
         install --prefix /opt/cloudflare --omit=dev --no-audit --no-fund --loglevel=error && \
@@ -322,7 +363,7 @@ RUN case "$TARGETARCH" in \
     rm -rf "$tmpdir"
 
 # External single-binary tools.
-COPY --from=leafwiki /app/leafwiki /usr/local/bin/leafwiki
+COPY --from=leafwiki-builder /out/leafwiki /usr/local/bin/leafwiki
 
 # Create unprivileged hermes user (uid/gid 1000).
 RUN groupadd -g 1000 hermes && \
