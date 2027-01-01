@@ -255,7 +255,11 @@ def stem_below(text, ann_line):
     tail = text[pos + len(ann_line.strip()):]
     for line in tail.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
+            continue
+        if stripped.startswith("# bump:"):
+            raise RuntimeError("another # bump: annotation follows before any ARG *_VERSION line")
+        if stripped.startswith("#"):
             continue
         m = re.match(r"^ARG ([A-Z0-9_]+)_VERSION=", stripped)
         if not m:
@@ -305,8 +309,12 @@ def sync_smoke_expectations(smoke_path, dockerfile_text):
     for m in re.finditer(r"^ARG ([A-Z0-9_]+)_VERSION=(\S+)\s*$", dockerfile_text, flags=re.M):
         stem, ver = m.group(1), m.group(2)
         pat = re.compile(r'(EXPECTED_' + re.escape(stem) + r'_VERSION="\$\{EXPECTED_' + re.escape(stem) + r'_VERSION:-)[^}]*\}')
-        text, n = pat.subn(lambda mm: mm.group(1) + ver + "}", text)
-        changed += n
+        def repl(mm, ver=ver):
+            return mm.group(1) + ver + "}"
+        new_text, n = pat.subn(repl, text)
+        # count real changes only, not regex matches on unchanged lines
+        changed += sum(1 for a, b in zip(text.splitlines(), new_text.splitlines()) if a != b)
+        text = new_text
     if changed:
         open(smoke_path, "w", encoding="utf-8").write(text)
     return changed
@@ -368,8 +376,8 @@ def main():
     # Sanity: every digest-pinned FROM must carry a full 64-hex sha256
     # (`FROM img@sha256:<digest> AS <stage>`; the old regex required end-of-line
     # right after the digest and therefore matched none of these lines).
-    for m in re.finditer(r"^FROM (\S+)@sha256:([0-9a-fA-F]*)(\s+AS\s+\S+)?\s*$", out, flags=re.M):
-        if len(m.group(2)) != 64:
+    for m in re.finditer(r"^FROM (\S+)@sha256:(\S*)(?:\s+AS\s+\S+)?\s*$", out, flags=re.M | re.I):
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", m.group(2)):
             print(f"error: corrupted digest in: {m.group(0)}", file=sys.stderr)
             return 2
 

@@ -9,8 +9,11 @@ name: weekly-bump
 # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows, so the
 # bumped Dockerfile is validated *in this workflow* (hadolint + build + tool
 # verify + smoke test) before the PR is opened, then auto-merged by default.
-# Merging to main triggers docker-publish.yml (push: [main]) for a branch
-# build; the versioned release still goes through release.yml.
+# Note: a merge performed by this workflow with GITHUB_TOKEN does NOT trigger
+# docker-publish.yml (push: [main]) - GitHub suppresses push workflows for
+# GITHUB_TOKEN. The Sunday release.yml run still publishes; dispatch by hand for
+# an immediate build. Limit: validation here builds/tests linux/amd64 only;
+# arm64 is first built by the multi-arch publish leg on Sunday.
 
 on:
   schedule:
