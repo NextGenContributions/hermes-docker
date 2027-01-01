@@ -50,13 +50,10 @@ ARG GH_VERSION=2.108.0
 # automatically - its per-arch sha256s are inline in the install layer).
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG OPENSHELL_VERSION=0.1.12
-# Pinned at 2.44.6 (no weekly bump annotation): aws-cli 2.44.11 bundles its own
-# setuptools 70.3.0 under dist/setuptools, which trivy flags HIGH
-# (CVE-2025-47273, fixed 78.1.1) and the scanner gate fails on. Bump manually
-# once a release's bundle is clean (or overlay setuptools>=78.1.1 there too).
-ARG AWS_CLI_VERSION=2.44.6
-ARG AWS_CLI_SHA256_AMD64=b708499fae77c88d3ba061ca06ac1b0391f2a743b5f23f1f727a78dff33b5b42
-ARG AWS_CLI_SHA256_ARM64=3bcfe314760883f68a7791f9bdb1db6adc6f389f7f3c7fb5c2f0320e383983e6
+# bump:aws-cli
+ARG AWS_CLI_VERSION=2.44.11
+ARG AWS_CLI_SHA256_AMD64=0a301c0340efc9c099938a41205bd11c29df8e130716497551e6d69a0c41ff4b
+ARG AWS_CLI_SHA256_ARM64=663700dbba5c4ec99927bf5b05e136d57f58914f5cf19df19837a0b567d5064b
 # bump:github-sha256 repo=github/copilot-cli tag-prefix=v asset-amd64=copilot-linux-x64.tar.gz asset-arm64=copilot-linux-arm64.tar.gz
 ARG COPILOT_VERSION=1.0.129
 ARG COPILOT_SHA256_AMD64=b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87
@@ -221,6 +218,10 @@ RUN python3.11 -m venv /opt/oci-cli && \
         --no-index --find-links "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" "aiohttp==3.14.4" && \
     ln -sf /opt/oci-cli/bin/oci /usr/local/bin/oci && \
     oci --version | grep -qx "${OCI_CLI_VERSION}" && \
+    # pip >= 26 ships its own CycloneDX SBOM (pip/_vendor/bom.cdx.json) that
+    # lists build-time setuptools 70.3.0; trivy's sbom analyzer reports it as
+    # an installed package (CVE-2025-47273 HIGH) - drop the non-runtime file.
+    rm -f /opt/oci-cli/lib/python3.11/site-packages/pip/_vendor/bom.cdx.json && \
     rm -rf "${tmpdir}"
 
 # Install OpenShell CLI from official release tarball (arch-aware via TARGETARCH).
