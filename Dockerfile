@@ -221,6 +221,10 @@ RUN python3.11 -m venv /opt/oci-cli && \
         --no-index --find-links "${tmpdir}" "oci-cli==${OCI_CLI_VERSION}" "aiohttp==3.14.4" && \
     ln -sf /opt/oci-cli/bin/oci /usr/local/bin/oci && \
     oci --version | grep -qx "${OCI_CLI_VERSION}" && \
+    # pip >= 26 ships its own CycloneDX SBOM (pip/_vendor/bom.cdx.json) that
+    # lists build-time setuptools 70.3.0; trivy's sbom analyzer reports it as
+    # an installed package (CVE-2025-47273 HIGH) - drop the non-runtime file.
+    rm -f /opt/oci-cli/lib/python3.11/site-packages/pip/_vendor/bom.cdx.json && \
     rm -rf "${tmpdir}"
 
 # Install OpenShell CLI from official release tarball (arch-aware via TARGETARCH).
