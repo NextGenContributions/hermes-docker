@@ -14,6 +14,7 @@
 
 ### Added
 
+- Weekly tool-version bumper (`scripts/bump-versions.py` + `.github/workflows/weekly-bump.yml`, Saturday 18:00 UTC before the Sunday release slot): Docker digest pins, GitHub-release sha256 pins (gh, copilot, cloudflared, cf-terraforming), aws-cli, PyPI (oci-cli), npm (cf, wrangler) and Node.js; agy, OpenShell and LibreOffice stay manual.
 - Cloudflare CLI toolset: `cf` 1.4.0 and `wrangler` 4.177.0 (npm, on a dedicated Node 24.24.0 at `/opt/cloudflare/bin/node`), `cloudflared` 2026.12.2 and `cf-terraforming` 0.33.0 — all pin-verified. See `openshell-fleet` for the matching `cloudflare_cli` egress policy and `cloudflare` provider profile.
 - AWS CLI v2 2.44.6, GitHub Copilot CLI 1.0.124, Antigravity CLI (agy) 1.5.29 and Oracle Cloud CLI (oci) 3.99.0, all pinned and checksum-verified, matching the tool set in `agent-dev-image` (which already carried copilot/agy and now also gains gh/aws/oci).
 
