@@ -111,7 +111,8 @@ def resolve_docker(ann):
         ref = f"{image}:{tag}"
         man = json.loads(crane("manifest", ref))
         if "manifests" not in man:
-            raise RuntimeError(f"{ref}: single-arch manifest, refusing")
+            # mid-release / single-arch top tag: try the next matching tag
+            continue
         archs = {
             f"{m['platform'].get('os')}/{m['platform'].get('architecture')}"
             for m in man["manifests"]
@@ -132,7 +133,8 @@ def gh_latest(repo):
 def resolve_github_sha256(ann):
     rel = gh_latest(ann["repo"])
     tag = rel["tag_name"]
-    version = tag[len(ann.get("tag-prefix", "")):] if ann.get("tag-prefix") else tag
+    prefix = ann.get("tag-prefix", "")
+    version = tag[len(prefix):] if prefix and tag.startswith(prefix) else tag
     base = f"https://github.com/{ann['repo']}/releases/download/{tag}"
     return {
         "version": version,
@@ -144,15 +146,20 @@ def resolve_github_sha256(ann):
 def resolve_github_checksums(ann):
     rel = gh_latest(ann["repo"])
     tag = rel["tag_name"]
-    version = tag[len(ann.get("tag-prefix", "")):] if ann.get("tag-prefix") else tag
+    prefix = ann.get("tag-prefix", "")
+    version = tag[len(prefix):] if prefix and tag.startswith(prefix) else tag
     fname = ann["checksums"].replace("{ver}", version)
     text = http_get(f"https://github.com/{ann['repo']}/releases/download/{tag}/{fname}")
     # Require both-arch assets referenced (gh: linux_amd64+linux_arm64;
     # reviewdog: Linux_x86_64+Linux_arm64). Generic check: an amd64-ish and
     # an arm64-ish token must both appear in the checksums file.
     low = text.lower()
-    if not any(k in low for k in ("amd64", "x86_64")) or "arm64" not in low:
-        raise RuntimeError(f"{ann['repo']}: checksums file lacks both-arch assets")
+    # Require Linux assets for both arches specifically: macOS/Windows entries
+    # also contain "amd64"/"arm64" and would mask a missing linux_arm64 tarball.
+    has_amd = re.search(r"linux[^\n]*(amd64|x86_64)", low)
+    has_arm = re.search(r"linux[^\n]*arm64", low)
+    if not (has_amd and has_arm):
+        raise RuntimeError(f"{ann['repo']}: checksums file lacks Linux amd64+arm64 assets")
     return {"version": version}
 
 
@@ -235,6 +242,27 @@ RESOLVERS = {
 }
 
 
+
+def stem_below(text, ann_line):
+    """Return (stem) of the ARG <STEM>_VERSION= line immediately after the
+    annotation. Bounded on purpose: scanning to EOF let a missing/renamed ARG
+    overwrite the next tool's pins."""
+    if not ann_line.strip():
+        raise RuntimeError("apply_bump called without the annotation line")
+    pos = text.find(ann_line.strip())
+    if pos < 0:
+        raise RuntimeError(f"annotation not found: {ann_line.strip()}")
+    tail = text[pos + len(ann_line.strip()):]
+    for line in tail.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"^ARG ([A-Z0-9_]+)_VERSION=", stripped)
+        if not m:
+            raise RuntimeError(f"first line after annotation is not an ARG *_VERSION line: {stripped[:60]!r}")
+        return m.group(1)
+    raise RuntimeError("no ARG *_VERSION line below annotation")
+
 # ------------------------------------------------------------------- parsing
 
 def parse_ann(line):
@@ -264,6 +292,25 @@ def arg_value(text, name):
     return m.group(1).strip()
 
 
+
+def sync_smoke_expectations(smoke_path, dockerfile_text):
+    """Bump tests/smoke.sh EXPECTED_<STEM>_VERSION defaults to match the
+    Dockerfile ARGs. The smoke suite asserts exact tool versions, so a
+    Dockerfile-only bump PR fails its own validation (and CI on main)."""
+    import os
+    if not smoke_path or not os.path.isfile(smoke_path):
+        return 0
+    text = open(smoke_path, encoding="utf-8").read()
+    changed = 0
+    for m in re.finditer(r"^ARG ([A-Z0-9_]+)_VERSION=(\S+)\s*$", dockerfile_text, flags=re.M):
+        stem, ver = m.group(1), m.group(2)
+        pat = re.compile(r'(EXPECTED_' + re.escape(stem) + r'_VERSION="\$\{EXPECTED_' + re.escape(stem) + r'_VERSION:-)[^}]*\}')
+        text, n = pat.subn(lambda mm: mm.group(1) + ver + "}", text)
+        changed += n
+    if changed:
+        open(smoke_path, "w", encoding="utf-8").write(text)
+    return changed
+
 # ---------------------------------------------------------------------- main
 
 def main():
@@ -273,6 +320,8 @@ def main():
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--skip", action="append", default=[])
     ap.add_argument("--summary-file")
+    ap.add_argument("--smoke-file", default="tests/smoke.sh",
+                    help="also sync EXPECTED_<ARG>_VERSION defaults here when the file exists")
     args = ap.parse_args()
 
     with open(args.dockerfile, encoding="utf-8") as f:
@@ -288,7 +337,7 @@ def main():
 
     rows, warnings = [], []
     out = text
-    attempted = succeeded = 0
+    attempted = succeeded = applied = 0
 
     for kind, ann, _ in entries:
         name = ann.get("image") or ann.get("repo") or ann.get("package") or kind
@@ -310,19 +359,22 @@ def main():
         try:
             label, old_desc, new_desc = apply_bump(out, kind, ann, res, lines[_])
             out = label
+            applied += 1
             rows.append((name, old_desc, new_desc))
         except Exception as e:
             warnings.append(f"{name} ({kind}): apply failed — {e}")
             rows.append((name, "error", str(e)[:120]))
 
-    # Sanity: every bumped FROM must still parse as image:tag@sha256:digest.
-    for m in re.finditer(r"^FROM (\S+)@sha256:([0-9a-f]*)$", out, flags=re.M):
+    # Sanity: every digest-pinned FROM must carry a full 64-hex sha256
+    # (`FROM img@sha256:<digest> AS <stage>`; the old regex required end-of-line
+    # right after the digest and therefore matched none of these lines).
+    for m in re.finditer(r"^FROM (\S+)@sha256:([0-9a-fA-F]*)(\s+AS\s+\S+)?\s*$", out, flags=re.M):
         if len(m.group(2)) != 64:
             print(f"error: corrupted digest in: {m.group(0)}", file=sys.stderr)
             return 2
 
-    if attempted and succeeded == 0:
-        print("error: every resolver failed", file=sys.stderr)
+    if attempted and applied == 0:
+        print("error: every resolver failed (or no pin could be applied)", file=sys.stderr)
         return 1
 
     summary = ["| Tool | Was | Now |", "| --- | --- | --- |"]
@@ -343,6 +395,8 @@ def main():
 
     with open(args.dockerfile, "w", encoding="utf-8") as f:
         f.write(out)
+    if sync_smoke_expectations(args.smoke_file, out):
+        print(f"synced {args.smoke_file} EXPECTED_*_VERSION defaults to the bumped ARGs")
     return 0
 
 
@@ -361,18 +415,9 @@ def apply_bump(text, kind, ann, res, ann_line=''):
         return text, old, f"{res[0]}@{res[1][:12]}"
 
     if kind == "github-sha256":
-        # Stem = first *_VERSION arg below this annotation that has a
-        # *_SHA256_AMD64 sibling (copilot block, taplo block, ... in order).
-        pos = text.find(ann_line.strip())
-        if pos < 0:
-            raise RuntimeError(f"annotation not found: {ann_line.strip()}")
-        stem = None
-        for m in re.finditer(r"^ARG ([A-Z0-9_]+)_VERSION=", text[pos:], flags=re.M):
-            if re.search(rf"^ARG {m.group(1)}_SHA256_AMD64=", text, flags=re.M):
-                stem = m.group(1)
-                break
-        if not stem:
-            raise RuntimeError("no *_VERSION/*_SHA256_AMD64 pair below annotation")
+        stem = stem_below(text, ann_line)
+        if not re.search(rf"^ARG {stem}_SHA256_AMD64=", text, flags=re.M):
+            raise RuntimeError(f"ARG {stem}_SHA256_AMD64 not found")
         old = arg_value(text, f"{stem}_VERSION")
         text = set_arg(text, f"{stem}_VERSION", res["version"])
         text = set_arg(text, f"{stem}_SHA256_AMD64", res["sha_amd64"])
@@ -380,14 +425,7 @@ def apply_bump(text, kind, ann, res, ann_line=''):
         return text, old, res["version"]
 
     if kind == "github-checksums":
-        pos = text.find(ann_line.strip())
-        stem = None
-        if pos >= 0:
-            m = re.search(r"^ARG ([A-Z0-9_]+)_VERSION=", text[pos:], flags=re.M)
-            if m:
-                stem = m.group(1)
-        if not stem:
-            stem = {"cli/cli": "GH", "reviewdog/reviewdog": "REVIEWDOG"}.get(ann.get("repo", ""), "GH")
+        stem = stem_below(text, ann_line)
         old = arg_value(text, f"{stem}_VERSION")
         text = set_arg(text, f"{stem}_VERSION", res["version"])
         return text, old, res["version"]
@@ -400,10 +438,11 @@ def apply_bump(text, kind, ann, res, ann_line=''):
         return text, old, res["version"]
 
     if kind == "pypi":
-        stem = ann["package"].upper().replace("-", "_") + "_CLI" \
-            if ann["package"] == "oci-cli" else ann["package"].upper().replace("-", "_")
+        # oci-cli -> OCI_CLI; any other package must have its own ARG
+        # <PKG>_VERSION — never fall back to overwriting another tool's pins.
+        stem = ann["package"].upper().replace("-", "_")
         if not re.search(rf"^ARG {stem}_VERSION=", text, flags=re.M):
-            stem = "OCI_CLI"
+            raise RuntimeError(f"ARG {stem}_VERSION not found (pypi package {ann['package']})")
         old = arg_value(text, f"{stem}_VERSION")
         text = set_arg(text, f"{stem}_VERSION", res["version"])
         text = set_arg(text, f"{stem}_WHEEL_SHA256", res["sha"])

@@ -35,12 +35,15 @@ jobs:
       - name: Install crane (pinned, checksum-verified)
         run: |
           set -euo pipefail
-          curl -fsSL -o crane.tar.gz \
+          # Work in RUNNER_TEMP: leftover crane/crane.tar.gz in the repo root
+          # would be staged by create-pull-request and committed (27 MB).
+          mkdir -p "$RUNNER_TEMP/crane-dl" "$HOME/.local/bin"
+          curl -fsSL -o "$RUNNER_TEMP/crane-dl/crane.tar.gz" \
             https://github.com/google/go-containerregistry/releases/download/v0.21.7/go-containerregistry_Linux_x86_64.tar.gz
-          echo "1a57bc98207fa1c0d04bf760699099e26f8383499bfd55b99c1b919a928a7230  crane.tar.gz" | sha256sum -c -
-          tar xzf crane.tar.gz crane
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 crane "$HOME/.local/bin/crane"
+          echo "1a57bc98207fa1c0d04bf760699099e26f8383499bfd55b99c1b919a928a7230  crane.tar.gz" | (cd "$RUNNER_TEMP/crane-dl" && sha256sum -c -)
+          tar xzf "$RUNNER_TEMP/crane-dl/crane.tar.gz" -C "$RUNNER_TEMP/crane-dl" crane
+          install -m 0755 "$RUNNER_TEMP/crane-dl/crane" "$HOME/.local/bin/crane"
+          rm -rf "$RUNNER_TEMP/crane-dl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           crane version
 
@@ -52,12 +55,12 @@ jobs:
       - name: Stop cleanly if nothing changed
         id: diff
         run: |
-          if git diff --quiet Dockerfile; then
+          if git diff --quiet Dockerfile tests/smoke.sh; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No updates available"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            git diff Dockerfile | head -100
+            git diff Dockerfile tests/smoke.sh | head -100
           fi
 
       - name: Lint bumped Dockerfile
@@ -121,12 +124,23 @@ jobs:
         with:
           branch: chore/weekly-tool-bump
           delete-branch: true
+          add-paths: |
+            Dockerfile
+            tests/smoke.sh
           title: 'chore: weekly tool version bump'
           body-path: /tmp/bump-summary.md
           commit-message: 'chore: weekly tool version bump'
 
       - name: Auto-merge validated bump PR
         if: steps.diff.outputs.changed == 'true' && steps.pr.outputs.pull-request-number != ''
+        # Known limit (review 2027-01-01): a merge performed with GITHUB_TOKEN
+        # does not trigger on: push workflows (GitHub anti-recursion rule), so
+        # this merge does not itself start docker-publish.yml/ci.yml. The weekly
+        # schedule still rebuilds/publishes on Sunday; for an immediate publish
+        # after a manual bump, dispatch release.yml/docker-publish.yml (or
+        # agent-dev ci.yml) by hand. If branch protection requires PR checks,
+        # the --auto fallback waits on checks that never run for a GITHUB_TOKEN
+        # PR - use a PAT secret to lift that if it ever bites.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ steps.pr.outputs.pull-request-url }}

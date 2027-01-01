@@ -10,6 +10,10 @@ FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 ARG TARGETARCH
 # bump:github-checksums repo=cli/cli tag-prefix=v checksums=gh_{ver}_checksums.txt
 ARG GH_VERSION=2.106.1
+# Manual bumps (no # bump: annotations on purpose): LibreOffice's per-arch
+# sha256s and /opt/libreoffice26.8 path are inline in its RUN layer, and
+# OPENSHELL_VERSION is fleet-critical (upgrade with openshell-fleet, not
+# automatically - its per-arch sha256s are inline in the install layer).
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG OPENSHELL_VERSION=0.1.12
 # bump:aws-cli
