@@ -1,0 +1,6 @@
+# Weekly version bumper (CI-only, scripts/bump-versions.py): kept out of the
+# image. COPY scripts/ /usr/local/bin/ would otherwise ship it.
+scripts/bump-versions.py
+scripts/__pycache__/
+**/__pycache__/
+**/*.pyc

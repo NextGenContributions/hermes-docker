@@ -1,0 +1,155 @@
+name: weekly-bump
+
+# Weekly tool-version bumps for hermes-docker, mirroring agent-dev-image.
+# Saturday 18:00 UTC, so the bump PR lands before release.yml's Sunday 01:17
+# UTC slot (which cuts the patch release and publishes the multi-arch image
+# with whatever pins are on main). release.yml alone only rebuilds the same
+# pins (Debian/RPM security updates); this workflow is what moves them.
+#
+# PRs opened with GITHUB_TOKEN do not trigger pull_request workflows, so the
+# bumped Dockerfile is validated *in this workflow* (hadolint + build + tool
+# verify + smoke test) before the PR is opened, then auto-merged by default.
+# Note: a merge performed by this workflow with GITHUB_TOKEN does NOT trigger
+# docker-publish.yml (push: [main]) - GitHub suppresses push workflows for
+# GITHUB_TOKEN. The Sunday release.yml run still publishes; dispatch by hand for
+# an immediate build. Limit: validation here builds/tests linux/amd64 only;
+# arm64 is first built by the multi-arch publish leg on Sunday.
+
+on:
+  schedule:
+    - cron: '0 18 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: weekly-bump-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  bump-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install crane (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          # Work in RUNNER_TEMP: leftover crane/crane.tar.gz in the repo root
+          # would be staged by create-pull-request and committed (27 MB).
+          mkdir -p "$RUNNER_TEMP/crane-dl" "$HOME/.local/bin"
+          curl -fsSL -o "$RUNNER_TEMP/crane-dl/crane.tar.gz" \
+            https://github.com/google/go-containerregistry/releases/download/v0.21.7/go-containerregistry_Linux_x86_64.tar.gz
+          echo "1a57bc98207fa1c0d04bf760699099e26f8383499bfd55b99c1b919a928a7230  crane.tar.gz" | (cd "$RUNNER_TEMP/crane-dl" && sha256sum -c -)
+          tar xzf "$RUNNER_TEMP/crane-dl/crane.tar.gz" -C "$RUNNER_TEMP/crane-dl" crane
+          install -m 0755 "$RUNNER_TEMP/crane-dl/crane" "$HOME/.local/bin/crane"
+          rm -rf "$RUNNER_TEMP/crane-dl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          crane version
+
+      - name: Bump versions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/bump-versions.py --summary-file /tmp/bump-summary.md
+
+      - name: Stop cleanly if nothing changed
+        id: diff
+        run: |
+          if git diff --quiet Dockerfile tests/smoke.sh; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No updates available"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff Dockerfile tests/smoke.sh | head -100
+          fi
+
+      - name: Lint bumped Dockerfile
+        if: steps.diff.outputs.changed == 'true'
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: error
+
+      - name: Free disk space
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/local/share/dotnet /usr/local/share/swift \
+            /opt/ghc /opt/hostedtoolcache /usr/share/rust /usr/share/dotnet \
+            /usr/local/lib/android 2>/dev/null || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h / | tail -1
+
+      - name: Build bumped image
+        if: steps.diff.outputs.changed == 'true'
+        run: docker build -t hermes-docker:bump-ci .
+
+      # Same tool-verification block as docker-publish.yml's test-command.
+      - name: Verify tools in bumped image
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          IMAGE=hermes-docker:bump-ci
+          for tool in gh aws copilot agy oci openshell vim soffice pdftotext leafwiki git curl tar gzip find python3 cf cloudflare wrangler cloudflared cf-terraforming; do
+            docker run --rm --entrypoint bash "$IMAGE" -c "command -v $tool" >/dev/null \
+              || { echo "::error::$tool missing from bumped image"; exit 1; }
+          done
+          docker run --rm --entrypoint bash "$IMAGE" -c '
+            for tool in systemctl loginctl dbus-daemon; do
+              if command -v "$tool"; then exit 1; fi
+            done
+            [ "$(id -u hermes)" = "1000" ]
+            gh --version | head -1
+            aws --version | head -1
+            copilot --version | head -1
+            agy --version | head -1
+            oci --version
+            openshell --version
+            cf --version
+            wrangler --version
+            cloudflared --version
+            cf-terraforming version
+            soffice --version
+            pdftotext -v 2>&1 | head -1
+          '
+
+      - name: Run lifecycle smoke test
+        if: steps.diff.outputs.changed == 'true'
+        run: IMAGE=hermes-docker:bump-ci bash tests/smoke.sh
+
+      - name: Open/update bump PR
+        if: steps.diff.outputs.changed == 'true'
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/weekly-tool-bump
+          delete-branch: true
+          add-paths: |
+            Dockerfile
+            tests/smoke.sh
+          title: 'chore: weekly tool version bump'
+          body-path: /tmp/bump-summary.md
+          commit-message: 'chore: weekly tool version bump'
+
+      - name: Auto-merge validated bump PR
+        if: steps.diff.outputs.changed == 'true' && steps.pr.outputs.pull-request-number != ''
+        # Known limit (review 2027-01-01): a merge performed with GITHUB_TOKEN
+        # does not trigger on: push workflows (GitHub anti-recursion rule), so
+        # this merge does not itself start docker-publish.yml/ci.yml. The weekly
+        # schedule still rebuilds/publishes on Sunday; for an immediate publish
+        # after a manual bump, dispatch release.yml/docker-publish.yml (or
+        # agent-dev ci.yml) by hand. If branch protection requires PR checks,
+        # the --auto fallback waits on checks that never run for a GITHUB_TOKEN
+        # PR - use a PAT secret to lift that if it ever bites.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+        run: |
+          set -euo pipefail
+          # Squash-merge immediately (already validated above); fall back to
+          # auto-merge if branch protection requires checks/reviews.
+          gh pr merge --squash --delete-branch "$PR_URL" \
+            || gh pr merge --auto --squash --delete-branch "$PR_URL"

@@ -1,26 +1,56 @@
 # syntax=docker/dockerfile:1
 
-# v0.15.2
+# leafwiki is bumped manually: ghcr.io/perber/leafwiki denies anonymous
+# crane/docker pulls (measured 2027-01-01), so the weekly bumper cannot
+# resolve a new digest unauthenticated.
 FROM ghcr.io/perber/leafwiki:v0.15.2@sha256:9b99a1cdab68ba529c9614774122429ace5b0c39c70fbce5109cbd9d1b9fef95 AS leafwiki
 
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023-minimal
 
 ARG TARGETARCH
+# bump:github-checksums repo=cli/cli tag-prefix=v checksums=gh_{ver}_checksums.txt
 ARG GH_VERSION=2.106.1
+# Manual bumps (no # bump: annotations on purpose): LibreOffice's per-arch
+# sha256s and /opt/libreoffice26.8 path are inline in its RUN layer, and
+# OPENSHELL_VERSION is fleet-critical (upgrade with openshell-fleet, not
+# automatically - its per-arch sha256s are inline in the install layer).
 ARG LIBREOFFICE_VERSION=26.8.3
 ARG OPENSHELL_VERSION=0.1.12
+# bump:aws-cli
 ARG AWS_CLI_VERSION=2.44.6
 ARG AWS_CLI_SHA256_AMD64=b708499fae77c88d3ba061ca06ac1b0391f2a743b5f23f1f727a78dff33b5b42
 ARG AWS_CLI_SHA256_ARM64=3bcfe314760883f68a7791f9bdb1db6adc6f389f7f3c7fb5c2f0320e383983e6
+# bump:github-sha256 repo=github/copilot-cli tag-prefix=v asset-amd64=copilot-linux-x64.tar.gz asset-arm64=copilot-linux-arm64.tar.gz
 ARG COPILOT_VERSION=1.0.124
 ARG COPILOT_SHA256_AMD64=144d5c25764c14ee4b43ce821da5078952e126be15bcdc5ccb67d13f04a2e080
 ARG COPILOT_SHA256_ARM64=907e281424fec5e6cf892a814aef4389a997cf329a36252aed2e7accc4ff0c4a
+# bump:agy
 ARG AGY_VERSION=1.5.29
 ARG AGY_BUILD=4984632496750592
 ARG AGY_SHA512_AMD64=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
 ARG AGY_SHA512_ARM64=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
+# bump:pypi package=oci-cli
 ARG OCI_CLI_VERSION=3.99.0
 ARG OCI_CLI_WHEEL_SHA256=2900950e07974b940a46239341325a33c5d7972ad4c2e9753c1ba04f97d6ecb5
+# Cloudflare CLI toolset (see "Cloudflare CLIs" layer below).
+# Node is pinned by the official tarball + SHASUMS256 sha256; npm packages are
+# version-pinned (registry install; transitive deps resolve from the registry).
+# bump:nodejs
+ARG NODE_VERSION=24.24.0
+ARG NODE_SHA256_AMD64=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+ARG NODE_SHA256_ARM64=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+# bump:npm package=cf arg=CF_CLI
+ARG CF_CLI_VERSION=1.4.0
+# bump:npm package=wrangler
+ARG WRANGLER_VERSION=4.177.0
+# bump:github-sha256 repo=cloudflare/cloudflared tag-prefix= asset-amd64=cloudflared-linux-amd64 asset-arm64=cloudflared-linux-arm64
+ARG CLOUDFLARED_VERSION=2026.12.2
+ARG CLOUDFLARED_SHA256_AMD64=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2
+ARG CLOUDFLARED_SHA256_ARM64=4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947
+# bump:github-sha256 repo=cloudflare/cf-terraforming tag-prefix=v asset-amd64=cf-terraforming_{ver}_linux_amd64.tar.gz asset-arm64=cf-terraforming_{ver}_linux_arm64.tar.gz
+ARG CF_TERRAFORMING_VERSION=0.33.0
+ARG CF_TERRAFORMING_SHA256_AMD64=9bd1ce1766e5d05477deb26fd67adca1bbef9d6261df015fd618c42d98927d65
+ARG CF_TERRAFORMING_SHA256_ARM64=9942f15b6581fbddac6ff959986b96cb2755bf5a133da2f4107e63c6c12263b6
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -179,6 +209,80 @@ RUN case "$TARGETARCH" in \
 COPY openshell-wrapper.sh /usr/local/bin/openshell
 RUN chmod 0755 /usr/local/bin/openshell && \
     /usr/local/bin/openshell --version | grep -qF "${OPENSHELL_VERSION}"
+
+# Cloudflare CLI toolset: cf + wrangler (npm, on a dedicated Node copy),
+# cloudflared, cf-terraforming. Research notes and the matching fleet policy /
+# provider profile live in openshell-fleet (host/policies, host/providers/cloudflare.yaml).
+#
+# - Dedicated Node at /opt/cloudflare/bin/node: the binary identity for egress and
+#   credential injection (see cloudflare-wrapper.sh). It is deliberately NOT the
+#   general node (this image has none); only bin/node is kept out of the tarball.
+# - cf and wrangler are installed as one npm project so @cloudflare/workerd-linux-*
+#   is shared once instead of twice; miniflare requires workerd at import time even
+#   for `wrangler whoami`.
+RUN case "$TARGETARCH" in \
+        amd64) node_arch="x64" ;; \
+        arm64) node_arch="arm64" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    case "$TARGETARCH" in \
+        amd64) node_sha="${NODE_SHA256_AMD64}" ;; \
+        arm64) node_sha="${NODE_SHA256_ARM64}" ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+        -o "${tmpdir}/node.tar.xz" && \
+    echo "${node_sha}  ${tmpdir}/node.tar.xz" | sha256sum -c - && \
+    tar -xJf "${tmpdir}/node.tar.xz" -C "${tmpdir}" --strip-components=1 \
+        "node-v${NODE_VERSION}-linux-${node_arch}/bin/node" \
+        "node-v${NODE_VERSION}-linux-${node_arch}/lib/node_modules/npm" && \
+    install -d -m 0755 /opt/cloudflare/bin && \
+    install -m 0755 "${tmpdir}/bin/node" /opt/cloudflare/bin/node && \
+    printf '{"name":"cloudflare-tools","private":true,"dependencies":{"cf":"%s","wrangler":"%s"}}\n' \
+        "${CF_CLI_VERSION}" "${WRANGLER_VERSION}" > /opt/cloudflare/package.json && \
+    PATH="/opt/cloudflare/bin:$PATH" NPM_CONFIG_CACHE="${tmpdir}/npm-cache" /opt/cloudflare/bin/node "${tmpdir}/lib/node_modules/npm/bin/npm-cli.js" \
+        install --prefix /opt/cloudflare --omit=dev --no-audit --no-fund --loglevel=error && \
+    /opt/cloudflare/bin/node /opt/cloudflare/node_modules/cf/bin/cf --version | grep -qx "${CF_CLI_VERSION}" && \
+    /opt/cloudflare/bin/node /opt/cloudflare/node_modules/wrangler/bin/wrangler.js --version | grep -qx "${WRANGLER_VERSION}" && \
+    chmod -R a+rX /opt/cloudflare && \
+    rm -rf "${tmpdir}"
+
+COPY cloudflare-wrapper.sh /opt/cloudflare/bin/cf-entrypoint
+RUN chmod 0755 /opt/cloudflare/bin/cf-entrypoint && \
+    for n in cf cloudflare wrangler wrangler2 cf-wrangler; do \
+        ln -sf /opt/cloudflare/bin/cf-entrypoint "/usr/local/bin/$n"; \
+    done && \
+    cf --version | grep -qx "${CF_CLI_VERSION}" && \
+    wrangler --version | grep -qx "${WRANGLER_VERSION}"
+
+# cloudflared (Cloudflare Tunnel / Access connector).
+RUN case "$TARGETARCH" in \
+        amd64) sha="${CLOUDFLARED_SHA256_AMD64}" ;; \
+        arm64) sha="${CLOUDFLARED_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${TARGETARCH}" \
+        -o "${tmpdir}/cloudflared" && \
+    echo "${sha}  ${tmpdir}/cloudflared" | sha256sum -c - && \
+    install -m 0755 "${tmpdir}/cloudflared" /usr/local/bin/cloudflared && \
+    cloudflared --version | grep -qF "${CLOUDFLARED_VERSION}" && \
+    rm -rf "${tmpdir}"
+
+# cf-terraforming (Cloudflare resources -> Terraform HCL / import commands).
+RUN case "$TARGETARCH" in \
+        amd64) sha="${CF_TERRAFORMING_SHA256_AMD64}" ;; \
+        arm64) sha="${CF_TERRAFORMING_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    tmpdir="$(mktemp -d)" && \
+    curl -fsSL "https://github.com/cloudflare/cf-terraforming/releases/download/v${CF_TERRAFORMING_VERSION}/cf-terraforming_${CF_TERRAFORMING_VERSION}_linux_${TARGETARCH}.tar.gz" \
+        -o "${tmpdir}/cft.tar.gz" && \
+    echo "${sha}  ${tmpdir}/cft.tar.gz" | sha256sum -c - && \
+    tar -xzf "${tmpdir}/cft.tar.gz" -C "${tmpdir}" cf-terraforming && \
+    install -m 0755 "${tmpdir}/cf-terraforming" /usr/local/bin/cf-terraforming && \
+    cf-terraforming version | grep -qF "${CF_TERRAFORMING_VERSION}" && \
+    rm -rf "${tmpdir}"
 
 # Install LibreOffice TDF RPM bundle into /opt (arch-aware via TARGETARCH).
 # The tarball is pinned by SHA-256 and the build fails if verification fails.
